@@ -4,8 +4,6 @@ package sim
 
 import (
 	"context"
-	"encoding/hex"
-	"fmt"
 	"math/big"
 	"net/http"
 	"os"
@@ -53,15 +51,12 @@ func TestLiveTransferGas(t *testing.T) {
 	// The node's own estimate for the same transfer, sent by the sender as a plain
 	// account. An estimate is the smallest gas limit that works, which is a little
 	// above the gas used (EIP-2200 wants 2,300 gas left at every SSTORE).
-	var est string
-	call := map[string]any{"from": sender, "to": usdc, "data": "0x" + hex.EncodeToString(data)}
-	ov := map[string]any{usdc: map[string]any{"stateDiff": map[string]string{keys.Balance: "0x" + fmt.Sprintf("%064x", 1_000_000)}}}
-	if err := rpc.New(url, hc).Call(ctx, &est, "eth_estimateGas", call, hexBig(new(big.Int).SetUint64(b.Number)), ov); err != nil {
-		t.Fatal(err)
+	estimate, ok, err := s.estimateGas(ctx, b, sw)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
 	}
-	estimate, _ := parseHexBig(est)
-	t.Logf("block %d, gas price %s wei, transfer gas %d (node estimate %s)", b.Number, b.GasPrice, r.Gas, estimate)
-	if !r.Success || r.Gas > estimate.Uint64() || r.Gas+3_000 < estimate.Uint64() {
-		t.Errorf("transfer: %+v, node estimate %s", r, estimate)
+	t.Logf("block %d, gas price %s wei, transfer gas %d (node estimate %d)", b.Number, b.GasPrice, r.Gas, estimate)
+	if !r.Success || r.Gas > estimate || r.Gas+3_000 < estimate {
+		t.Errorf("transfer: %+v, node estimate %d", r, estimate)
 	}
 }

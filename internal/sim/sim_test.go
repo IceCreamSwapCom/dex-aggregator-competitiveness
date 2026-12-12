@@ -335,6 +335,84 @@ func TestMeasure(t *testing.T) {
 	}
 }
 
+// A swap that needs more gas than it uses, here 250,000 for 100,000 used,
+// fails with 1.5 × what it uses. It then gets the node's eth_estimateGas for
+// the transaction as its limit and runs again with that.
+func TestMeasureNeedsMoreThanItUses(t *testing.T) {
+	const needs = 250_000
+	for name, tc := range map[string]struct {
+		estimate  any
+		estErr    *rpc.Error
+		wantLimit uint64
+		wantOk    bool
+		wantRuns  int
+		wantErr   bool
+	}{
+		"estimate":                {estimate: hexBig(big.NewInt(needs)), wantLimit: needs, wantOk: true, wantRuns: 3},
+		"estimate fails":          {estErr: &rpc.Error{Code: 3, Message: "execution reverted"}, wantLimit: 177_708, wantRuns: 2},
+		"fails at the cap":        {estErr: &rpc.Error{Code: -32000, Message: "gas required exceeds allowance (16777216)"}, wantLimit: 177_708, wantRuns: 2},
+		"estimate below the fail": {estimate: hexBig(big.NewInt(150_000)), wantLimit: 177_708, wantRuns: 2},
+		"node rejects estimate":   {estErr: &rpc.Error{Code: -32602, Message: "invalid argument"}, wantRuns: 2, wantErr: true},
+	} {
+		runs := 0
+		node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
+			"eth_call": func(p []json.RawMessage) (any, *rpc.Error) {
+				runs++
+				var call map[string]string
+				_ = json.Unmarshal(p[0], &call)
+				callGas, _ := parseHexBig(call["gas"])
+				return proxyReturn(callGas.Int64() >= needs+needs/63+proxyGas, 5, 100_000, nil), nil
+			},
+			"eth_estimateGas": func([]json.RawMessage) (any, *rpc.Error) { return tc.estimate, tc.estErr },
+		})
+		b := block
+		b.Time = 0x6900
+		limit, r, err := New(node, base, 1.5).Measure(context.Background(), b, erc20Swap())
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("%s: no error", name)
+			}
+			continue
+		}
+		if err != nil || limit != tc.wantLimit || r.Success != tc.wantOk || runs != tc.wantRuns {
+			t.Errorf("%s: limit %d, %+v, %d runs, err %v", name, limit, r, runs, err)
+		}
+	}
+
+	// The estimate is for the transaction itself, sent by the taker as a plain
+	// account, with the state and in the block of the simulation.
+	var est []json.RawMessage
+	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
+		"eth_call": func([]json.RawMessage) (any, *rpc.Error) { return proxyReturn(false, 0, 100_000, nil), nil },
+		"eth_estimateGas": func(p []json.RawMessage) (any, *rpc.Error) {
+			est = p
+			return hexBig(big.NewInt(needs)), nil
+		},
+	})
+	b := block
+	b.Time = 0x6900
+	if _, ok, err := New(node, base, 1.5).estimateGas(context.Background(), b, erc20Swap()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	var call, next map[string]string
+	var overrides map[string]map[string]any
+	if len(est) != 4 || json.Unmarshal(est[0], &call) != nil || string(est[1]) != `"0x100"` ||
+		json.Unmarshal(est[2], &overrides) != nil || json.Unmarshal(est[3], &next) != nil {
+		t.Fatalf("eth_estimateGas params = %s", est)
+	}
+	if call["from"] != strings.ToLower(taker) || call["to"] != erc20Swap().To || call["data"] != "0xe21fd0e90000" ||
+		call["gas"] != "0x1000000" || call["gasPrice"] != "0x5dc" || call["value"] != "0x0" {
+		t.Errorf("call = %v", call)
+	}
+	takerOv := overrides[strings.ToLower(taker)]
+	if _, code := takerOv["code"]; code || takerOv["balance"] != hexBig(big.NewInt(16_777_216*1500)) {
+		t.Errorf("taker override = %v: no proxy, and the cap's gas cost", takerOv)
+	}
+	if len(overrides[strings.ToLower(usdc)]["stateDiff"].(map[string]any)) != 2 || next["number"] != "0x101" || next["time"] != "0x6902" {
+		t.Errorf("overrides = %v, block = %v", overrides, next)
+	}
+}
+
 // TestProxyBytecode checks that the simulation runs what contracts/SimulationProxy.sol compiles to.
 func TestProxyBytecode(t *testing.T) {
 	built, err := os.ReadFile("../../contracts/SimulationProxy.bin-runtime")

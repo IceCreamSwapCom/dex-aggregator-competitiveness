@@ -126,9 +126,10 @@ func (s *Simulator) Timestamp(ctx context.Context, n uint64) (uint64, error) {
 	return t.Uint64(), nil
 }
 
-// call is an eth_call at block b with the state overrides, in the next block
-// unless b.Time is 0.
-func (s *Simulator) call(ctx context.Context, out any, call map[string]any, b Block, overrides map[string]any) error {
+// call runs method (eth_call or eth_estimateGas, which take the same
+// parameters) at block b with the state overrides, in the next block unless
+// b.Time is 0.
+func (s *Simulator) call(ctx context.Context, out any, method string, call map[string]any, b Block, overrides any) error {
 	params := []any{call, hexBig(new(big.Int).SetUint64(b.Number)), overrides}
 	if b.Time != 0 {
 		params = append(params, map[string]string{
@@ -136,7 +137,7 @@ func (s *Simulator) call(ctx context.Context, out any, call map[string]any, b Bl
 			"time":   hexBig(new(big.Int).SetUint64(b.Time + s.nextBlockSeconds)),
 		})
 	}
-	return s.rpc.Call(ctx, out, "eth_call", params...)
+	return s.rpc.Call(ctx, out, method, params...)
 }
 
 // Swap is an aggregator's transaction and what the taker sells with it.
@@ -196,16 +197,8 @@ func (s *Simulator) Run(ctx context.Context, b Block, sw Swap, gasLimit uint64) 
 
 	data := slices.Concat(simulateSelector, addressWord(sw.To), addressWord(sw.TokenOut), word(big.NewInt(96)), bytesTail(sw.Data))
 	taker := strings.ToLower(sw.Taker)
-	// The taker holds exactly what it sells and what the call's gas costs.
-	funding := new(big.Int).Mul(new(big.Int).SetUint64(callGas), b.GasPrice)
-	funding.Add(funding, sw.Value)
-	overrides := map[string]any{taker: map[string]any{"code": proxyCode, "balance": hexBig(funding)}}
-	if !isNative(sw.TokenIn) {
-		amount := "0x" + fmt.Sprintf("%064x", sw.AmountIn)
-		overrides[strings.ToLower(sw.TokenIn)] = map[string]any{
-			"stateDiff": map[string]string{sw.Slots.Balance: amount, sw.Slots.Allowance: amount},
-		}
-	}
+	overrides := takerState(b, sw, callGas)
+	overrides[taker]["code"] = proxyCode
 	call := map[string]any{
 		"from":     taker,
 		"to":       taker,
@@ -216,7 +209,7 @@ func (s *Simulator) Run(ctx context.Context, b Block, sw Swap, gasLimit uint64) 
 	}
 
 	var out string
-	if err := s.call(ctx, &out, call, b, overrides); err != nil {
+	if err := s.call(ctx, &out, "eth_call", call, b, overrides); err != nil {
 		if msg, ok := executionFailed(err); ok {
 			return Result{Revert: msg}, nil
 		}
@@ -248,18 +241,77 @@ func (s *Simulator) Run(ctx context.Context, b Block, sw Swap, gasLimit uint64) 
 	return r, nil
 }
 
+// takerState is the state a swap starts from (METHODOLOGY.md section 2.2): the
+// taker holds exactly what it sells and what gas units of gas cost, and has
+// approved exactly what it sells to the aggregator's spender.
+func takerState(b Block, sw Swap, gas uint64) map[string]map[string]any {
+	funding := new(big.Int).Mul(new(big.Int).SetUint64(gas), b.GasPrice)
+	funding.Add(funding, sw.Value)
+	state := map[string]map[string]any{strings.ToLower(sw.Taker): {"balance": hexBig(funding)}}
+	if !isNative(sw.TokenIn) {
+		amount := "0x" + fmt.Sprintf("%064x", sw.AmountIn)
+		state[strings.ToLower(sw.TokenIn)] = map[string]any{
+			"stateDiff": map[string]string{sw.Slots.Balance: amount, sw.Slots.Allowance: amount},
+		}
+	}
+	return state
+}
+
 // Measure finds the gas limit a wallet would send the swap with and runs it
 // with that limit. A probe at the chain's per-transaction cap gives the gas the
-// swap uses; the limit is gasLimitMultiplier × that, at most the cap. A swap
-// that fails the probe keeps the cap as its limit, and the probe is its result.
+// swap uses; the limit is gasLimitMultiplier × that, at most the cap.
+//
+// A swap can need more gas than it uses, for example when it checks gasleft()
+// before a branch that did not run. When it fails with that limit, the limit
+// becomes the node's eth_estimateGas for the transaction, which is what a
+// wallet that estimates sends at least, and the swap is run again with it. This
+// costs two calls, and only for the swaps that fail.
+//
+// A swap that fails the probe keeps the cap as its limit, and the probe is its
+// result. So does a swap whose estimate fails or is no higher than the limit it
+// already failed with.
 func (s *Simulator) Measure(ctx context.Context, b Block, sw Swap) (uint64, Result, error) {
 	r, err := s.Run(ctx, b, sw, s.maxTxGas)
 	if err != nil || !r.Success {
 		return s.maxTxGas, r, err
 	}
 	limit := gasLimit(r.Gas, s.gasLimitMultiplier, s.maxTxGas)
-	r, err = s.Run(ctx, b, sw, limit)
-	return limit, r, err
+	if r, err = s.Run(ctx, b, sw, limit); err != nil || r.Success {
+		return limit, r, err
+	}
+	estimate, ok, err := s.estimateGas(ctx, b, sw)
+	if err != nil || !ok || estimate <= limit {
+		return limit, r, err
+	}
+	r, err = s.Run(ctx, b, sw, estimate)
+	return estimate, r, err
+}
+
+// estimateGas is the node's eth_estimateGas for the swap: the transaction
+// itself, sent by the taker as a wallet sends it (no proxy), with the state and
+// in the block Run uses. The node searches for the smallest gas limit with
+// which it does not fail, up to the cap. ok is false when it fails even there.
+func (s *Simulator) estimateGas(ctx context.Context, b Block, sw Swap) (uint64, bool, error) {
+	call := map[string]any{
+		"from":     strings.ToLower(sw.Taker),
+		"to":       strings.ToLower(sw.To),
+		"gas":      hexBig(new(big.Int).SetUint64(s.maxTxGas)),
+		"gasPrice": hexBig(b.GasPrice),
+		"value":    hexBig(sw.Value),
+		"data":     fmt.Sprintf("0x%x", sw.Data),
+	}
+	var out string
+	if err := s.call(ctx, &out, "eth_estimateGas", call, b, takerState(b, sw, s.maxTxGas)); err != nil {
+		if _, ok := executionFailed(err); ok {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	gas, ok := parseHexBig(out)
+	if !ok || !gas.IsUint64() {
+		return 0, false, fmt.Errorf("eth_estimateGas returned %.80q", out)
+	}
+	return gas.Uint64(), true, nil
 }
 
 // gasLimit is the limit a wallet sends a swap with that uses gas.
@@ -290,21 +342,24 @@ func txGas(measured uint64, data []byte, value *big.Int) uint64 {
 }
 
 // executionFailed tells a node's "the call failed while executing" (which here
-// can only be the swap running out of gas) apart from every other error.
+// can only be the swap running out of gas, or for eth_estimateGas the swap
+// failing at every limit up to the cap) apart from every other error.
 func executionFailed(err error) (string, bool) {
 	var re *rpc.Error
 	if !errors.As(err, &re) {
 		return "", false
 	}
 	m := strings.ToLower(re.Message)
-	if re.Code == 3 || strings.Contains(m, "revert") || strings.Contains(m, "out of gas") || strings.Contains(m, "invalid opcode") {
+	if re.Code == 3 || strings.Contains(m, "revert") || strings.Contains(m, "out of gas") || strings.Contains(m, "invalid opcode") ||
+		strings.Contains(m, "gas required exceeds allowance") {
 		return re.Message, true
 	}
 	return "", false
 }
 
 // CheckNode makes sure the RPC serves the configured chain and applies state
-// and block overrides, without which no simulation measures anything.
+// and block overrides, to eth_call and to eth_estimateGas, without which no
+// simulation measures anything.
 func (s *Simulator) CheckNode(ctx context.Context) error {
 	var id string
 	if err := s.rpc.Call(ctx, &id, "eth_chainId"); err != nil {
@@ -333,17 +388,33 @@ func (s *Simulator) CheckNode(ctx context.Context) error {
 	// (block.number cannot be checked: on Arbitrum it is Ethereum's.)
 	const clock = "0x00000000000000000000000000000000000b0b03"
 	var out string
-	err = s.call(ctx, &out, map[string]any{"to": clock, "data": "0x"}, b, map[string]any{clock: map[string]any{"code": timestampCode}})
+	err = s.call(ctx, &out, "eth_call", map[string]any{"to": clock, "data": "0x"}, b, map[string]any{clock: map[string]any{"code": timestampCode}})
 	if err != nil {
 		return fmt.Errorf("a call with block overrides: %w", err)
 	}
 	if t, ok := parseHexBig(out); !ok || t.Cmp(new(big.Int).SetUint64(b.Time+s.nextBlockSeconds)) != 0 {
 		return fmt.Errorf("the RPC ignores block overrides: block.timestamp is %s, not %d", out, b.Time+s.nextBlockSeconds)
 	}
+	// eth_estimateGas for a contract that reverts unless it sees the next
+	// block's timestamp. Without its code (state override ignored) the call is a
+	// plain transfer of exactly 21,000; in the pinned block (block override
+	// ignored) it fails.
+	code := map[string]any{clock: map[string]any{"code": atTimeCode(b.Time + s.nextBlockSeconds)}}
+	err = s.call(ctx, &out, "eth_estimateGas", map[string]any{"to": clock, "data": "0x"}, b, code)
+	if err != nil {
+		return fmt.Errorf("eth_estimateGas with state and block overrides: %w", err)
+	}
+	if g, ok := parseHexBig(out); !ok || g.Cmp(big.NewInt(21_000)) <= 0 {
+		return fmt.Errorf("the RPC ignores state overrides in eth_estimateGas: it estimates %s", out)
+	}
 	return nil
 }
 
 // timestampCode returns block.timestamp: TIMESTAMP PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN.
 const timestampCode = "0x4260005260206000f3"
+
+// atTimeCode stops when block.timestamp is t and reverts otherwise:
+// TIMESTAMP PUSH8 t EQ PUSH1 18 JUMPI PUSH1 0 DUP1 REVERT JUMPDEST STOP.
+func atTimeCode(t uint64) string { return fmt.Sprintf("0x4267%016x14601257600080fd5b00", t) }
 
 func isNative(token string) bool { return strings.EqualFold(token, config.NativeToken) }

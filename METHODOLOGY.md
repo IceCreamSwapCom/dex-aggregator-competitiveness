@@ -1,6 +1,6 @@
 # Methodology
 
-Version 0.3. Every stored round carries the methodology version it was measured under. A change to any rule
+Version 0.4. Every stored round carries the methodology version it was measured under. A change to any rule
 below gets a new version and a changelog entry, so data measured under different rules is never mixed silently.
 The parameters of the rules (chains, pairs, sizes and their weights, timeouts, slippage, the gas limit
 multiplier) are in `config/benchmark.json`.
@@ -153,6 +153,12 @@ by default are set like in a real transaction:
 - **Gas limit:** a probe at the chain's per-transaction gas cap measures the gas the swap uses. The measured run
   then gets 1.5 × that, at most the cap, plus a fixed allowance for the proxy's own work, so the router sees
   about the `gasleft()` it would see in a real transaction. A swap that fails the probe keeps the cap.
+- **A swap that needs more gas than it uses:** a transaction can need a higher limit than the gas it burns, for
+  example when it checks `gasleft()` before a branch that did not run. If the swap fails with 1.5 × its gas, its
+  limit becomes the node's `eth_estimateGas` for the transaction, with the same state and block overrides, sent
+  by the taker as a plain account: the smallest limit with which it does not fail, which is what a wallet that
+  estimates sends at least. The swap is then run again with that limit. If the estimate fails, or is no higher
+  than the limit the swap already failed with, the failed run stands.
 
 **Gas of a transaction:** what the swap would use as a transaction of its own. It is the gas the proxy measured
 around its call, minus what the call costs that a transaction does not (2,600 for the cold target; with value,
@@ -249,6 +255,12 @@ aggregator and the token slots API. Nordstern's adapter follows the same rules a
 storage slots are the same for every aggregator, so the slots API cannot favor one.
 
 ## Changelog
+
+### 0.4 (2026-12-12)
+
+- A swap that fails with 1.5 × the gas it uses is run again with the node's `eth_estimateGas` for the transaction
+  as its limit (section 2.3). Before, it counted as a revert, although a wallet that estimates the limit would
+  have sent enough gas.
 
 ### 0.3 (2026-11-07)
 
