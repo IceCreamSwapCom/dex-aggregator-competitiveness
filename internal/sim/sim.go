@@ -288,9 +288,11 @@ func (s *Simulator) Measure(ctx context.Context, b Block, sw Swap) (uint64, Resu
 }
 
 // estimateGas is the node's eth_estimateGas for the swap: the transaction
-// itself, sent by the taker as a wallet sends it (no proxy), with the state and
-// in the block Run uses. The node searches for the smallest gas limit with
-// which it does not fail, up to the cap. ok is false when it fails even there.
+// itself, sent by the taker as a wallet sends it (no proxy), with the state Run
+// uses. The node searches for the smallest gas limit with which it does not
+// fail, up to the cap. ok is false when it fails even there. It runs in the
+// pinned block, as a wallet's estimate runs in the latest one: not every node
+// takes block overrides here.
 func (s *Simulator) estimateGas(ctx context.Context, b Block, sw Swap) (uint64, bool, error) {
 	call := map[string]any{
 		"from":     strings.ToLower(sw.Taker),
@@ -300,6 +302,7 @@ func (s *Simulator) estimateGas(ctx context.Context, b Block, sw Swap) (uint64, 
 		"value":    hexBig(sw.Value),
 		"data":     fmt.Sprintf("0x%x", sw.Data),
 	}
+	b.Time = 0 // no block override
 	var out string
 	if err := s.call(ctx, &out, "eth_estimateGas", call, b, takerState(b, sw, s.maxTxGas)); err != nil {
 		if _, ok := executionFailed(err); ok {
@@ -357,9 +360,9 @@ func executionFailed(err error) (string, bool) {
 	return "", false
 }
 
-// CheckNode makes sure the RPC serves the configured chain and applies state
-// and block overrides, to eth_call and to eth_estimateGas, without which no
-// simulation measures anything.
+// CheckNode makes sure the RPC serves the configured chain and applies the
+// overrides without which no simulation measures anything: state and block
+// overrides to eth_call, state overrides to eth_estimateGas.
 func (s *Simulator) CheckNode(ctx context.Context) error {
 	var id string
 	if err := s.rpc.Call(ctx, &id, "eth_chainId"); err != nil {
@@ -395,17 +398,15 @@ func (s *Simulator) CheckNode(ctx context.Context) error {
 	if t, ok := parseHexBig(out); !ok || t.Cmp(new(big.Int).SetUint64(b.Time+s.nextBlockSeconds)) != 0 {
 		return fmt.Errorf("the RPC ignores block overrides: block.timestamp is %s, not %d", out, b.Time+s.nextBlockSeconds)
 	}
-	// eth_estimateGas for a contract that reverts unless it sees the next
-	// block's timestamp. Without its code (state override ignored) the call is a
-	// plain transfer of exactly 21,000; in the pinned block (block override
-	// ignored) it fails.
-	code := map[string]any{clock: map[string]any{"code": atTimeCode(b.Time + s.nextBlockSeconds)}}
-	err = s.call(ctx, &out, "eth_estimateGas", map[string]any{"to": clock, "data": "0x"}, b, code)
-	if err != nil {
-		return fmt.Errorf("eth_estimateGas with state and block overrides: %w", err)
+	// The estimate of a call to a contract that reverts fails. Without its code
+	// the same call is a plain transfer, which does not.
+	b.Time = 0
+	err = s.call(ctx, &out, "eth_estimateGas", map[string]any{"to": clock, "data": "0x"}, b, map[string]any{clock: map[string]any{"code": revertCode}})
+	if err == nil {
+		return fmt.Errorf("the RPC ignores state overrides in eth_estimateGas: it estimates %s for a call that reverts", out)
 	}
-	if g, ok := parseHexBig(out); !ok || g.Cmp(big.NewInt(21_000)) <= 0 {
-		return fmt.Errorf("the RPC ignores state overrides in eth_estimateGas: it estimates %s", out)
+	if _, ok := executionFailed(err); !ok {
+		return fmt.Errorf("eth_estimateGas with state overrides: %w", err)
 	}
 	return nil
 }
@@ -413,8 +414,7 @@ func (s *Simulator) CheckNode(ctx context.Context) error {
 // timestampCode returns block.timestamp: TIMESTAMP PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN.
 const timestampCode = "0x4260005260206000f3"
 
-// atTimeCode stops when block.timestamp is t and reverts otherwise:
-// TIMESTAMP PUSH8 t EQ PUSH1 18 JUMPI PUSH1 0 DUP1 REVERT JUMPDEST STOP.
-func atTimeCode(t uint64) string { return fmt.Sprintf("0x4267%016x14601257600080fd5b00", t) }
+// revertCode reverts: PUSH1 0 DUP1 REVERT.
+const revertCode = "0x600080fd"
 
 func isNative(token string) bool { return strings.EqualFold(token, config.NativeToken) }

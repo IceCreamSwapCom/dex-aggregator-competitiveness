@@ -380,7 +380,7 @@ func TestMeasureNeedsMoreThanItUses(t *testing.T) {
 	}
 
 	// The estimate is for the transaction itself, sent by the taker as a plain
-	// account, with the state and in the block of the simulation.
+	// account, with the state of the simulation and in the pinned block.
 	var est []json.RawMessage
 	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
 		"eth_call": func([]json.RawMessage) (any, *rpc.Error) { return proxyReturn(false, 0, 100_000, nil), nil },
@@ -394,10 +394,10 @@ func TestMeasureNeedsMoreThanItUses(t *testing.T) {
 	if _, ok, err := New(node, base, 1.5).estimateGas(context.Background(), b, erc20Swap()); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	var call, next map[string]string
+	var call map[string]string
 	var overrides map[string]map[string]any
-	if len(est) != 4 || json.Unmarshal(est[0], &call) != nil || string(est[1]) != `"0x100"` ||
-		json.Unmarshal(est[2], &overrides) != nil || json.Unmarshal(est[3], &next) != nil {
+	if len(est) != 3 || json.Unmarshal(est[0], &call) != nil || string(est[1]) != `"0x100"` ||
+		json.Unmarshal(est[2], &overrides) != nil {
 		t.Fatalf("eth_estimateGas params = %s", est)
 	}
 	if call["from"] != strings.ToLower(taker) || call["to"] != erc20Swap().To || call["data"] != "0xe21fd0e90000" ||
@@ -408,8 +408,8 @@ func TestMeasureNeedsMoreThanItUses(t *testing.T) {
 	if _, code := takerOv["code"]; code || takerOv["balance"] != hexBig(big.NewInt(16_777_216*1500)) {
 		t.Errorf("taker override = %v: no proxy, and the cap's gas cost", takerOv)
 	}
-	if len(overrides[strings.ToLower(usdc)]["stateDiff"].(map[string]any)) != 2 || next["number"] != "0x101" || next["time"] != "0x6902" {
-		t.Errorf("overrides = %v, block = %v", overrides, next)
+	if len(overrides[strings.ToLower(usdc)]["stateDiff"].(map[string]any)) != 2 {
+		t.Errorf("overrides = %v", overrides)
 	}
 }
 

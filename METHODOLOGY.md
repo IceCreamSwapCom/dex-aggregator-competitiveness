@@ -155,10 +155,12 @@ by default are set like in a real transaction:
   about the `gasleft()` it would see in a real transaction. A swap that fails the probe keeps the cap.
 - **A swap that needs more gas than it uses:** a transaction can need a higher limit than the gas it burns, for
   example when it checks `gasleft()` before a branch that did not run. If the swap fails with 1.5 × its gas, its
-  limit becomes the node's `eth_estimateGas` for the transaction, with the same state and block overrides, sent
-  by the taker as a plain account: the smallest limit with which it does not fail, which is what a wallet that
-  estimates sends at least. The swap is then run again with that limit. If the estimate fails, or is no higher
-  than the limit the swap already failed with, the failed run stands.
+  limit becomes the node's `eth_estimateGas` for the transaction, with the same state overrides, sent by the
+  taker as a plain account: the smallest limit with which it does not fail, which is what a wallet that
+  estimates sends at least. Like a wallet's, the estimate runs in the block that is already built (the pinned
+  one): not every node takes block overrides there. The swap is then run again with that limit, in the next
+  block like every simulation. If the estimate fails, or is no higher than the limit the swap already failed
+  with, the failed run stands.
 
 **Gas of a transaction:** what the swap would use as a transaction of its own. It is the gas the proxy measured
 around its call, minus what the call costs that a transaction does not (2,600 for the cold target; with value,
