@@ -97,7 +97,7 @@ func TestInsert(t *testing.T) {
 	}
 	// A round on a chain with a Titan feed keeps the next blocks it ran in.
 	r.T0Next = &sim.Next{Time: 1797155663, State: sim.State{"0xda7afeed021eafc1c1af9c362de477dad0396b81": {StateDiff: map[string]string{"0x01": "0x02"}}}}
-	r.T30Next = &sim.Next{Time: 1797155699, State: sim.State{}}
+	r.T30Next = &sim.Next{Time: 1797155699} // a block without pAMM state
 	id2, err := s.Insert(ctx, r)
 	if err != nil {
 		t.Fatal(err)
