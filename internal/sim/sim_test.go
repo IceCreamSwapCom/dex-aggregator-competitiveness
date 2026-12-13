@@ -214,7 +214,8 @@ func TestRunFailures(t *testing.T) {
 	}
 }
 
-// One eth_feeHistory call names the latest block, its base fee and the tips.
+// One eth_feeHistory call names the latest block, its base fee and the tips,
+// and nothing else is read: a swap is simulated in that block as it is.
 func TestPin(t *testing.T) {
 	calls := 0
 	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
@@ -230,13 +231,12 @@ func TestPin(t *testing.T) {
 				"reward":        [][]string{{"0x5"}, {"0x1"}, {"0x64"}, {"0x2"}, {"0x3"}},
 			}, nil
 		},
-		"eth_getBlockByNumber": header,
 	})
 	b, err := New(node, base, 1.5).Pin(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || b.Number != 42 || b.Time != 0x6900 || b.BaseFee.Int64() != 1000 || b.GasPrice.Int64() != 1003 { // median tip of 1, 2, 3, 5, 100
+	if calls != 1 || b.Number != 42 || b.Time != 0 || b.BaseFee.Int64() != 1000 || b.GasPrice.Int64() != 1003 { // median tip of 1, 2, 3, 5, 100
 		t.Errorf("%d calls, block = %+v", calls, b)
 	}
 }
@@ -247,11 +247,19 @@ func TestPinLegacyChain(t *testing.T) {
 		"eth_feeHistory": func([]json.RawMessage) (any, *rpc.Error) {
 			return map[string]any{"oldestBlock": "0x2a", "gasUsedRatio": []float64{0.5}, "reward": [][]string{{"0x77"}}}, nil
 		},
-		"eth_getBlockByNumber": header,
 	})
 	b, err := New(node, base, 1.5).Pin(context.Background())
 	if err != nil || b.Number != 42 || b.BaseFee.Sign() != 0 || b.GasPrice.Int64() != 0x77 {
 		t.Errorf("block = %+v, %v", b, err)
+	}
+}
+
+// resim reads a block's timestamp to re-simulate a round of methodology 0.3 or
+// 0.4 in the next block.
+func TestTimestamp(t *testing.T) {
+	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){"eth_getBlockByNumber": header})
+	if ts, err := New(node, base, 1.5).Timestamp(context.Background(), 42); err != nil || ts != 0x6900 {
+		t.Errorf("timestamp = %d, %v", ts, err)
 	}
 }
 
@@ -264,8 +272,9 @@ func header(p []json.RawMessage) (any, *rpc.Error) {
 	return map[string]string{"number": "0x2a", "timestamp": "0x6900"}, nil
 }
 
-// A swap runs in the block after the pinned one: its number + 1, its time + the
-// block time.
+// With Time set, as resim sets it for rounds of methodology 0.3 and 0.4, a swap
+// runs in the block after the pinned one: its number + 1, its time + the block
+// time.
 func TestRunNextBlock(t *testing.T) {
 	var next map[string]string
 	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){

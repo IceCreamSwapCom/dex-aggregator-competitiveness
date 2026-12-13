@@ -38,7 +38,7 @@ type Simulator struct {
 	chainID            uint64
 	maxTxGas           uint64
 	gasLimitMultiplier float64
-	nextBlockSeconds   uint64 // the next block's timestamp is this much after its parent's
+	nextBlockSeconds   uint64 // for resim: the next block's timestamp is this much after its parent's
 }
 
 func New(c *rpc.Client, ch config.Chain, gasLimitMultiplier float64) *Simulator {
@@ -54,14 +54,14 @@ func nextBlockSeconds(blockTime time.Duration) uint64 {
 
 // Block is a pinned block and the gas price transactions are simulated with there.
 //
-// A swap is simulated as the first transaction of the next block, where a
-// transaction sent now lands: on the state after block Number, with
+// A swap is simulated at the end of block Number: on the state after it, with
+// its own block.number and block.timestamp, as a plain eth_call at that block
+// runs. With Time set (only resim sets it, for rounds of methodology 0.3 and
+// 0.4) it is simulated as the first transaction of the next block instead:
 // block.number Number+1 and block.timestamp Time plus the chain's block time.
-// With Time 0 it is simulated in block Number itself, as rounds of
-// methodology 0.1 and 0.2 were.
 type Block struct {
 	Number   uint64
-	Time     uint64   // block Number's timestamp
+	Time     uint64   // block Number's timestamp, for a simulation in the next block; 0 otherwise
 	BaseFee  *big.Int // 0 on a chain without EIP-1559
 	GasPrice *big.Int
 }
@@ -105,9 +105,6 @@ func (s *Simulator) Pin(ctx context.Context) (Block, error) {
 	}
 	slices.SortFunc(tips, func(x, y *big.Int) int { return x.Cmp(y) })
 	b.GasPrice = new(big.Int).Add(b.BaseFee, tips[len(tips)/2])
-	if b.Time, err = s.Timestamp(ctx, b.Number); err != nil {
-		return Block{}, err
-	}
 	return b, nil
 }
 
@@ -127,8 +124,8 @@ func (s *Simulator) Timestamp(ctx context.Context, n uint64) (uint64, error) {
 }
 
 // call runs method (eth_call or eth_estimateGas, which take the same
-// parameters) at block b with the state overrides, in the next block unless
-// b.Time is 0.
+// parameters) at the end of block b with the state overrides, or in the next
+// block when b.Time is set.
 func (s *Simulator) call(ctx context.Context, out any, method string, call map[string]any, b Block, overrides any) error {
 	params := []any{call, hexBig(new(big.Int).SetUint64(b.Number)), overrides}
 	if b.Time != 0 {
@@ -290,9 +287,10 @@ func (s *Simulator) Measure(ctx context.Context, b Block, sw Swap) (uint64, Resu
 // estimateGas is the node's eth_estimateGas for the swap: the transaction
 // itself, sent by the taker as a wallet sends it (no proxy), with the state Run
 // uses. The node searches for the smallest gas limit with which it does not
-// fail, up to the cap. ok is false when it fails even there. It runs in the
-// pinned block, as a wallet's estimate runs in the latest one: not every node
-// takes block overrides here.
+// fail, up to the cap. ok is false when it fails even there. Like a wallet's
+// estimate it runs at the end of the pinned block, also when resim runs a
+// round of methodology 0.4 in the next block: not every node takes block
+// overrides here.
 func (s *Simulator) estimateGas(ctx context.Context, b Block, sw Swap) (uint64, bool, error) {
 	call := map[string]any{
 		"from":     strings.ToLower(sw.Taker),
@@ -360,9 +358,9 @@ func executionFailed(err error) (string, bool) {
 	return "", false
 }
 
-// CheckNode makes sure the RPC serves the configured chain and applies the
-// overrides without which no simulation measures anything: state and block
-// overrides to eth_call, state overrides to eth_estimateGas.
+// CheckNode makes sure the RPC serves the configured chain and applies state
+// overrides, to eth_call and to eth_estimateGas, without which no simulation
+// measures anything.
 func (s *Simulator) CheckNode(ctx context.Context) error {
 	var id string
 	if err := s.rpc.Call(ctx, &id, "eth_chainId"); err != nil {
@@ -387,21 +385,11 @@ func (s *Simulator) CheckNode(ctx context.Context) error {
 	if !r.Success {
 		return fmt.Errorf("a test simulation failed: %s", r.Revert)
 	}
-	// A contract that returns block.timestamp sees the next block's.
-	// (block.number cannot be checked: on Arbitrum it is Ethereum's.)
-	const clock = "0x00000000000000000000000000000000000b0b03"
-	var out string
-	err = s.call(ctx, &out, "eth_call", map[string]any{"to": clock, "data": "0x"}, b, map[string]any{clock: map[string]any{"code": timestampCode}})
-	if err != nil {
-		return fmt.Errorf("a call with block overrides: %w", err)
-	}
-	if t, ok := parseHexBig(out); !ok || t.Cmp(new(big.Int).SetUint64(b.Time+s.nextBlockSeconds)) != 0 {
-		return fmt.Errorf("the RPC ignores block overrides: block.timestamp is %s, not %d", out, b.Time+s.nextBlockSeconds)
-	}
 	// The estimate of a call to a contract that reverts fails. Without its code
 	// the same call is a plain transfer, which does not.
-	b.Time = 0
-	err = s.call(ctx, &out, "eth_estimateGas", map[string]any{"to": clock, "data": "0x"}, b, map[string]any{clock: map[string]any{"code": revertCode}})
+	const reverter = "0x00000000000000000000000000000000000b0b03"
+	var out string
+	err = s.call(ctx, &out, "eth_estimateGas", map[string]any{"to": reverter, "data": "0x"}, b, map[string]any{reverter: map[string]any{"code": revertCode}})
 	if err == nil {
 		return fmt.Errorf("the RPC ignores state overrides in eth_estimateGas: it estimates %s for a call that reverts", out)
 	}
@@ -410,9 +398,6 @@ func (s *Simulator) CheckNode(ctx context.Context) error {
 	}
 	return nil
 }
-
-// timestampCode returns block.timestamp: TIMESTAMP PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN.
-const timestampCode = "0x4260005260206000f3"
 
 // revertCode reverts: PUSH1 0 DUP1 REVERT.
 const revertCode = "0x600080fd"

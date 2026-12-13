@@ -211,8 +211,8 @@ func TestRound(t *testing.T) {
 		n.calls[0]["gas"] != "0x1000000" || n.calls[1]["gas"] != n.calls[2]["gas"] {
 		t.Errorf("simulations = %v", n.calls)
 	}
-	// Each in the block after its pinned one, 2 s (the block time) after it.
-	if n.calls[0]["next"] != "0x11@0x1002" || n.calls[1]["next"] != "0x11@0x1002" || n.calls[2]["next"] != "0x21@0x2002" {
+	// Each at the end of its pinned block, without block overrides.
+	if n.calls[0]["next"] != "@" || n.calls[1]["next"] != "@" || n.calls[2]["next"] != "@" {
 		t.Errorf("block overrides = %v", n.calls)
 	}
 	for _, q := range rd.Quotes[1:] {
@@ -221,9 +221,9 @@ func TestRound(t *testing.T) {
 		}
 	}
 
-	// The RPC budget of a round: a pin and the block's timestamp per block, the output
-	// balance once, and per usable quote a probe, the measured run and the T30 run.
-	want := map[string]int{"eth_feeHistory": 2, "eth_getBlockByNumber": 2, "eth_call": 3}
+	// The RPC budget of a round: a pin per block, the output balance once, and per
+	// usable quote a probe, the measured run and the T30 run.
+	want := map[string]int{"eth_feeHistory": 2, "eth_call": 3}
 	if !aggregator.IsNative(rd.TokenOut) {
 		want["eth_call"], want["balanceOf"] = 4, 1 // balanceOf is one of the eth_calls
 	}
@@ -234,7 +234,7 @@ func TestRound(t *testing.T) {
 
 func TestNodeFailureDropsRound(t *testing.T) {
 	ok := fakeAgg{id: "good", quote: func(_ context.Context, req aggregator.Request) (*aggregator.Quote, error) { return swapQuote(req), nil }}
-	for _, method := range []string{"eth_feeHistory", "eth_getBlockByNumber", "eth_call"} {
+	for _, method := range []string{"eth_feeHistory", "eth_call"} {
 		if _, err := runner(t, &node{fail: method}, ok).Run(context.Background()); err == nil {
 			t.Errorf("%s failing: the round was not dropped", method)
 		}

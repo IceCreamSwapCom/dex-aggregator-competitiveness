@@ -1,6 +1,6 @@
 # Methodology
 
-Version 0.4. Every stored round carries the methodology version it was measured under. A change to any rule
+Version 0.5. Every stored round carries the methodology version it was measured under. A change to any rule
 below gets a new version and a changelog entry, so data measured under different rules is never mixed silently.
 The parameters of the rules (chains, pairs, sizes and their weights, timeouts, slippage, the gas limit
 multiplier) are in `config/benchmark.json`.
@@ -136,12 +136,9 @@ therefore sees `msg.sender == tx.origin == taker`, as with a real wallet.
   rebasing tokens show up as what a user really receives.
 - For an ERC-20 output, the balance before the swap is read with a separate `eth_call` at the same block. Reading
   it inside the proxy would warm the token's storage and make the swap cheaper than a real transaction.
-- **Block:** a transaction is simulated as the first one of the block after the pinned one, where a large
-  transaction sent at that moment lands: on the state after the pinned block, with block override
-  `number` = pinned + 1 and `time` = the pinned block's timestamp + the chain's block time (`blockTime` in the
-  config), rounded up to a whole second, since block timestamps count seconds. A plain `eth_call` would run
-  inside the pinned block, which has already been built. On Arbitrum and Robinhood, `block.number` is Ethereum's
-  by design, so only the timestamp moves there. The coinbase is the node's.
+- **Block:** a transaction is simulated at the end of the pinned block, as a plain `eth_call` at that block runs
+  it: on the state after the block, with the block's own number, timestamp and base fee. No block overrides
+  are used. The coinbase is the node's.
 
 ### 2.3 Gas price and gas limit
 
@@ -157,10 +154,9 @@ by default are set like in a real transaction:
   example when it checks `gasleft()` before a branch that did not run. If the swap fails with 1.5 × its gas, its
   limit becomes the node's `eth_estimateGas` for the transaction, with the same state overrides, sent by the
   taker as a plain account: the smallest limit with which it does not fail, which is what a wallet that
-  estimates sends at least. Like a wallet's, the estimate runs in the block that is already built (the pinned
-  one): not every node takes block overrides there. The swap is then run again with that limit, in the next
-  block like every simulation. If the estimate fails, or is no higher than the limit the swap already failed
-  with, the failed run stands.
+  estimates sends at least. It runs at the end of the pinned block, like every simulation. The swap is then run
+  again with that limit. If the estimate fails, or is no higher than the limit the swap already failed with, the
+  failed run stands.
 
 **Gas of a transaction:** what the swap would use as a transaction of its own. It is the gas the proxy measured
 around its call, minus what the call costs that a transaction does not (2,600 for the cold target; with value,
@@ -170,15 +166,16 @@ node: a USDC transfer through the proxy measures 62,240 gas, against the node's 
 
 ### 2.4 T0 and T30
 
-- **T0:** every `ok` transaction, in the block after the one the aggregators were asked at.
+- **T0:** every `ok` transaction, at the end of the block the aggregators were asked at.
 - **T30:** every transaction that succeeded at T0, again: the same transaction with the same gas limit, at the
-  block after the latest one 30 s after T0, as if the user had signed it at T0 and it landed 30 s later. All T30
+  end of the latest block 30 s after T0, as if the user had signed it at T0 and it landed 30 s later. All T30
   simulations of a round run in the same block.
 
 ### 2.5 Known limitations
 
-- Every transaction is simulated as the first in its block. What other transactions ahead of it in the block
-  would do, and what depends on the block builder, cannot be simulated. T30 is the backstop.
+- Every transaction is simulated at the end of a block that is already built, with that block's number and
+  timestamp. A real transaction lands in a later block, where other transactions may run ahead of it and the
+  timestamp is later; that, and what depends on the block builder, cannot be simulated. T30 is the backstop.
 - Rollup L1 data fees are not counted. Since blobs (EIP-4844) they are far below 1 bp: measured on Base, a 2 KB
   swap's L1 fee was about 4% of its L2 gas cost. The calldata's L2 gas is counted.
 - The taker is a contract during the simulation. Wallets with code (EIP-7702) are common, so a router cannot
@@ -257,6 +254,13 @@ aggregator and the token slots API. Nordstern's adapter follows the same rules a
 storage slots are the same for every aggregator, so the slots API cannot favor one.
 
 ## Changelog
+
+### 0.5 (2026-12-13)
+
+- Transactions are simulated at the end of the pinned block, with its own number and timestamp, instead of in the
+  next block with overridden number and timestamp (section 2.2). This is what a plain `eth_call` does, needs no
+  block overrides from the node, and puts the simulation and the gas estimate (section 2.3) in the same block.
+  `resim` still re-simulates rounds of 0.3 and 0.4 in the next block.
 
 ### 0.4 (2026-12-12)
 

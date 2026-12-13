@@ -91,7 +91,7 @@ func TestResimulate(t *testing.T) {
 		return &api.Round{
 			ID: "r1", ChainID: 8453, TokenIn: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", TokenOut: "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",
 			AmountIn: "1000000", Taker: "0x00000000000000000000000000000000000a0001", T0Block: 0x10, T0GasPrice: "7", T30Block: 0x20,
-			T30GasPrice: "8", MethodologyVersion: "test",
+			T30GasPrice: "8", MethodologyVersion: "0.4",
 			Quotes: []api.Quote{
 				{Aggregator: "a", Status: "ok", TxTo: "0x6131b5fae19ea4f9d964eac0408e4408b66337b5", TxData: "0x12345678", TxValue: "0",
 					Spender: "0x6131b5fae19ea4f9d964eac0408e4408b66337b5", GasLimit: 207_696,
@@ -115,18 +115,21 @@ func TestResimulate(t *testing.T) {
 		t.Errorf("block overrides %v, want %v", chain.next, want)
 	}
 
-	// A round of methodology 0.2 ran in its pinned blocks, and is re-simulated there.
-	chain.next = nil
-	rd := stored()
-	rd.MethodologyVersion = "0.2"
-	if diffs, err := resimulate(context.Background(), &out, cfg, rd, sl, func(uint64) string { return rpcURL }); err != nil || diffs != 0 {
-		t.Fatalf("0.2: diffs %d, %v", diffs, err)
-	}
-	if want := []string{"@", "@", "@"}; !slices.Equal(chain.next, want) {
-		t.Errorf("0.2: block overrides %v", chain.next)
+	// Rounds of methodology 0.1, 0.2 and from 0.5 on ran at the end of their pinned
+	// blocks, and are re-simulated there.
+	for _, v := range []string{"0.2", "0.5"} {
+		chain.next = nil
+		rd := stored()
+		rd.MethodologyVersion = v
+		if diffs, err := resimulate(context.Background(), &out, cfg, rd, sl, func(uint64) string { return rpcURL }); err != nil || diffs != 0 {
+			t.Fatalf("%s: diffs %d, %v", v, diffs, err)
+		}
+		if want := []string{"@", "@", "@"}; !slices.Equal(chain.next, want) {
+			t.Errorf("%s: block overrides %v", v, chain.next)
+		}
 	}
 
-	rd = stored()
+	rd := stored()
 	rd.Quotes[0].T0.AmountOut = "1001" // the collector stored something else
 	out.Reset()
 	if diffs, err := resimulate(context.Background(), &out, cfg, rd, sl, func(uint64) string { return rpcURL }); err != nil || diffs != 1 {

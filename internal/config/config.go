@@ -41,7 +41,7 @@ type Chain struct {
 	ID        uint64           `json:"id"`
 	Name      string           `json:"name"`
 	MaxTxGas  uint64           `json:"maxTxGas"`  // the most gas one transaction may use
-	BlockTime Duration         `json:"blockTime"` // the time between two blocks; a swap is simulated that much after its block
+	BlockTime Duration         `json:"blockTime"` // the time between two blocks; resim re-simulates rounds of methodology 0.3 and 0.4 that much after their block
 	Weight    int              `json:"weight"`    // a round is on this chain with probability weight / sum of all chains' weights
 	DefiLlama string           `json:"defillama"` // the chain's name in DefiLlama's aggregator volumes, for cmd/distribution
 	Derived   *Derived         `json:"derived,omitempty"`
