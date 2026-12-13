@@ -162,8 +162,26 @@ func TestStateConflict(t *testing.T) {
 	if _, err := f.State(context.Background(), 101, at(7)); err == nil || !strings.Contains(err.Error(), "0x01") {
 		t.Errorf("conflict: %v", err)
 	}
-	if err := f.apply(frame(103, 8, 3, map[string]sim.State{g2: {}}), 1); err == nil {
-		t.Error("two blocks in one slot")
+}
+
+// A slot that switches to a higher block, when the previous block arrives late,
+// builds that block with the state streamed for it alone; later state for the
+// lower block is stale.
+func TestStateNextBlock(t *testing.T) {
+	f := feed("https://titan.test")
+	mustApply(t, f, 1, frame(101, 7, 1, map[string]sim.State{
+		g1: {store: {StateDiff: map[string]string{"0x01": "0x01"}}},
+		g2: {store: {StateDiff: map[string]string{"0x02": "0x01"}}},
+	}))
+	mustApply(t, f, 1, frame(102, 7, 2, map[string]sim.State{g1: {store: {StateDiff: map[string]string{"0x01": "0x02"}}}}))
+	mustApply(t, f, 1, frame(101, 7, 3, map[string]sim.State{g2: {store: {StateDiff: map[string]string{"0x02": "0x03"}}}}))
+	mustApply(t, f, 1, frame(103, 8, 4, map[string]sim.State{g1: {}}))
+	state, err := f.State(context.Background(), 102, at(7))
+	if want := (sim.State{store: {StateDiff: map[string]string{"0x01": "0x02"}}}); err != nil || !reflect.DeepEqual(state, want) {
+		t.Errorf("State = %+v, %v", state, err)
+	}
+	if _, err := f.State(context.Background(), 101, at(7)); err == nil || !strings.Contains(err.Error(), "block 102 on Titan") {
+		t.Errorf("State for the lower block: %v", err)
 	}
 }
 

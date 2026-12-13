@@ -146,7 +146,9 @@ therefore sees `msg.sender == tx.origin == taker`, as with a real wallet.
   state overrides (`wss://eu.data.titanbuilder.xyz/ws/pamm_quote_stream_v2`, completed from `titan_getPammVenues`
   on every connect). On a chain whose config names a Titan feed the next block also gets the state Titan built it
   with: the last state Titan streamed for the block's slot before it moved on to the next slot, every maker's on
-  top of each other. A maker that withdrew its quote adds nothing. That state is final a second or two after the
+  top of each other. A maker that withdrew its quote adds nothing. When the previous slot's block arrives late,
+  Titan builds on it and the slot switches to the next block number; only the state streamed for that block
+  counts. That state is final a second or two after the
   block, and the simulation waits for it. When the stream does not show it (Titan sent no state for the slot,
   the stream reconnected before the slot ended, or Titan names another block for the slot), the round is dropped
   (section 1, "Our failures are never an aggregator's").

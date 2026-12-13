@@ -9,6 +9,10 @@
 // another route's price. A swap is therefore simulated in the block after the
 // pinned one with the state Titan built that block with: the last state it
 // streamed for the block's slot before it moved on to the next slot.
+//
+// A slot can switch to the next block number: when the previous slot's block
+// arrives late, Titan builds on it. The higher block replaces the slot's state;
+// state for the lower one is no longer what the slot builds.
 package pamm
 
 import (
@@ -328,12 +332,12 @@ func (t *Titan) apply(data []byte, conn int) error {
 		if err != nil {
 			return fmt.Errorf("venue %s: block number %s: %w", v.QuoteAddress, v.BlockNumber, err)
 		}
-		if s == nil {
+		if s == nil || n > s.block {
 			s = &slot{block: n, groups: map[string]group{}}
 			t.slots[top] = s
 		}
-		if n != s.block {
-			return fmt.Errorf("slot %d: venue %s builds block %d, others block %d", top, v.QuoteAddress, n, s.block)
+		if n < s.block {
+			continue // built on a parent the slot no longer builds on
 		}
 		name := strings.ToLower(v.QuoteAddress)
 		if v.Timestamp < s.groups[name].sent {
