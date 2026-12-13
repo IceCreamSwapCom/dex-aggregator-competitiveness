@@ -130,14 +130,14 @@ func resimulate(ctx context.Context, out io.Writer, cfg *config.Config, rd *api.
 	if !ok1 || !ok2 || !ok3 {
 		return 0, errors.New("amountIn or a gas price is not a decimal number")
 	}
-	b0 := sim.Block{Number: rd.T0Block, GasPrice: price0}
-	b30 := sim.Block{Number: rd.T30Block, GasPrice: price30}
+	b0 := sim.Block{Number: rd.T0Block, GasPrice: price0, Next: rd.T0Next}
+	b30 := sim.Block{Number: rd.T30Block, GasPrice: price30, Next: rd.T30Next}
 	if inNextBlock[rd.MethodologyVersion] { // its timestamp follows from the pinned block's
 		var err error
-		if b0.Time, err = s.Timestamp(ctx, b0.Number); err != nil {
+		if b0.Next, err = s.NextAfter(ctx, b0.Number); err != nil {
 			return 0, err
 		}
-		if b30.Time, err = s.Timestamp(ctx, b30.Number); err != nil {
+		if b30.Next, err = s.NextAfter(ctx, b30.Number); err != nil {
 			return 0, err
 		}
 	}
@@ -192,9 +192,11 @@ func resimulate(ctx context.Context, out io.Writer, cfg *config.Config, rd *api.
 	return diffs, nil
 }
 
-// inNextBlock are the methodology versions that simulated a swap as the first
-// transaction of the block after the pinned one; the others simulate it at the
-// end of the pinned block (METHODOLOGY.md, 2.2 and the changelog).
+// inNextBlock are the methodology versions that simulated every swap as the
+// first transaction of the block after the pinned one, which the round does not
+// store. Since 0.6 every round stores the block its swaps ran in (t0Next,
+// t30Next); rounds of the other versions ran at the end of the pinned block
+// (METHODOLOGY.md, 2.2 and the changelog).
 var inNextBlock = map[string]bool{"0.3": true, "0.4": true}
 
 // stored is a result as the collector stores it.

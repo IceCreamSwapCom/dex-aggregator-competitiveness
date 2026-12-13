@@ -1,5 +1,5 @@
 {
-  "methodologyVersion": "0.5",
+  "methodologyVersion": "0.6",
   "roundsPerMinute": 4,
   "quoteTimeout": "5s",
   "staleDelay": "30s",
@@ -23,6 +23,10 @@
       "name": "Ethereum",
       "maxTxGas": 16777216,
       "blockTime": "12s",
+      "titan": {
+        "url": "https://eu.data.titanbuilder.xyz",
+        "beaconGenesis": 1606824023
+      },
       "weight": 5512,
       "defillama": "ethereum",
       "derived": { "fromBlock": 26291996, "toBlock": 26342214, "trades": 67699, "anchors": ["USDC","USDT"], "defillamaVolume30d": 20951448958 },

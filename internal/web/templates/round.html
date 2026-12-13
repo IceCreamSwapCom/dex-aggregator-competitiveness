@@ -50,8 +50,8 @@ quotes succeeded at T0.{{end}}</p>
   <dt>For</dt><dd class="mono">{{.R.TokenOut}}</dd>
   <dt>Taker</dt><dd class="mono">{{.R.Taker}} (fresh for this round)</dd>
   <dt>Slippage</dt><dd>{{.R.SlippageBps}} bp</dd>
-  <dt>T0</dt><dd>block {{.R.T0Block}}, gas price {{gwei .R.T0GasPrice}} gwei</dd>
-  <dt>T30</dt><dd>block {{.R.T30Block}}, gas price {{gwei .R.T30GasPrice}} gwei</dd>
+  <dt>T0</dt><dd>block {{.R.T0Block}}, gas price {{gwei .R.T0GasPrice}} gwei{{with .R.T0Next}}; simulated in the next block (timestamp {{.Time}}){{with .State}} with the pAMM state Titan built it with ({{len .}} accounts){{end}}{{end}}</dd>
+  <dt>T30</dt><dd>block {{.R.T30Block}}, gas price {{gwei .R.T30GasPrice}} gwei{{with .R.T30Next}}; simulated in the next block (timestamp {{.Time}}){{with .State}} with the pAMM state Titan built it with ({{len .}} accounts){{end}}{{end}}</dd>
   <dt>Versions</dt><dd>methodology {{.R.MethodologyVersion}}, collector <span class="mono">{{.R.CollectorVersion}}</span></dd>
   <dt>Re-simulate</dt><dd><code class="mono">{{.Resim}}</code></dd>
   <dt>JSON</dt><dd><a class="mono" href="/api/v1/rounds/{{.R.ID}}">/api/v1/rounds/{{.R.ID}}</a></dd>

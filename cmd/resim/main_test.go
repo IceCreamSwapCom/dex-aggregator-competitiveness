@@ -15,17 +15,23 @@ import (
 
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/api"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/config"
+	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/sim"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/slots"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/upstream"
 )
 
 // node is a fake chain: the taker holds 10 of tokenOut before the swap, every
-// swap leaves it with 1010 at block 0x10 and reverts at 0x20. Every block's
-// timestamp is 0x1000. It records the block overrides of the swaps.
+// swap leaves it with 1010 at block 0x10 and reverts at 0x20, and is estimated
+// at 138,464 gas. Every block's timestamp is 0x1000. It records the block
+// overrides of the swaps.
 type node struct {
-	mu   sync.Mutex
-	next []string // number@time, "@" for none
+	mu    sync.Mutex
+	next  []string // number@time, "@" for none
+	quote int      // swaps run with the state override of quoteStore
 }
+
+// quoteStore is a pAMM quote store Titan streamed a slot of.
+const quoteStore = "0xda7afeed021eafc1c1af9c362de477dad0396b81"
 
 func (n *node) serve(t *testing.T) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +41,10 @@ func (n *node) serve(t *testing.T) string {
 			Params []json.RawMessage `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "eth_estimateGas" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x21ce0"})
+			return
+		}
 		if req.Method == "eth_getBlockByNumber" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"timestamp": "0x1000"}})
 			return
@@ -58,7 +68,12 @@ func (n *node) serve(t *testing.T) string {
 		if len(req.Params) > 3 {
 			_ = json.Unmarshal(req.Params[3], &next)
 		}
+		var state map[string]json.RawMessage
+		_ = json.Unmarshal(req.Params[2], &state)
 		n.mu.Lock()
+		if _, ok := state[quoteStore]; ok {
+			n.quote++
+		}
 		n.next = append(n.next, next["number"]+"@"+next["time"])
 		n.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x" + hex.EncodeToString(result)})
@@ -86,7 +101,7 @@ func TestResimulate(t *testing.T) {
 	rpcURL := chain.serve(t)
 
 	// What the collector stored for the same chain: 1000 out, 120,000 measured gas
-	// − 2,600 + 21,000 + 64 calldata gas = 138,464, a limit of 1.5 × that.
+	// − 2,600 + 21,000 + 64 calldata gas = 138,464, a limit of 1.5 × the estimate.
 	stored := func() *api.Round {
 		return &api.Round{
 			ID: "r1", ChainID: 8453, TokenIn: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", TokenOut: "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",
@@ -110,8 +125,8 @@ func TestResimulate(t *testing.T) {
 	if strings.Count(out.String(), " same ") != 2 {
 		t.Errorf("output:\n%s", out.String())
 	}
-	// Probe and measured run at T0, the run at T30: each in the block after its own, 2 s later.
-	if want := []string{"0x11@0x1002", "0x11@0x1002", "0x21@0x1002"}; !slices.Equal(chain.next, want) {
+	// The run at T0 and the run at T30: each in the block after its own, 2 s later.
+	if want := []string{"0x11@0x1002", "0x21@0x1002"}; !slices.Equal(chain.next, want) {
 		t.Errorf("block overrides %v, want %v", chain.next, want)
 	}
 
@@ -124,12 +139,26 @@ func TestResimulate(t *testing.T) {
 		if diffs, err := resimulate(context.Background(), &out, cfg, rd, sl, func(uint64) string { return rpcURL }); err != nil || diffs != 0 {
 			t.Fatalf("%s: diffs %d, %v", v, diffs, err)
 		}
-		if want := []string{"@", "@", "@"}; !slices.Equal(chain.next, want) {
+		if want := []string{"@", "@"}; !slices.Equal(chain.next, want) {
 			t.Errorf("%s: block overrides %v", v, chain.next)
 		}
 	}
 
+	// From 0.6 a round on a chain with a Titan feed stores the next block its
+	// swaps ran in, with the pAMM state, and is re-simulated there.
+	chain.next, chain.quote = nil, 0
 	rd := stored()
+	rd.MethodologyVersion = "0.6"
+	quote := sim.State{quoteStore: {StateDiff: map[string]string{"0x01": "0x02"}}}
+	rd.T0Next, rd.T30Next = &sim.Next{Time: 0x100c, State: quote}, &sim.Next{Time: 0x1018, State: quote}
+	if diffs, err := resimulate(context.Background(), &out, cfg, rd, sl, func(uint64) string { return rpcURL }); err != nil || diffs != 0 {
+		t.Fatalf("0.6: diffs %d, %v", diffs, err)
+	}
+	if want := []string{"0x11@0x100c", "0x21@0x1018"}; !slices.Equal(chain.next, want) || chain.quote != 2 {
+		t.Errorf("0.6: block overrides %v, %d with the pAMM state", chain.next, chain.quote)
+	}
+
+	rd = stored()
 	rd.Quotes[0].T0.AmountOut = "1001" // the collector stored something else
 	out.Reset()
 	if diffs, err := resimulate(context.Background(), &out, cfg, rd, sl, func(uint64) string { return rpcURL }); err != nil || diffs != 1 {

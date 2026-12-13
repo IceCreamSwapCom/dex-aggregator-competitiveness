@@ -1,6 +1,6 @@
 # Methodology
 
-Version 0.5. Every stored round carries the methodology version it was measured under. A change to any rule
+Version 0.6. Every stored round carries the methodology version it was measured under. A change to any rule
 below gets a new version and a changelog entry, so data measured under different rules is never mixed silently.
 The parameters of the rules (chains, pairs, sizes and their weights, timeouts, slippage, the gas limit
 multiplier) are in `config/benchmark.json`.
@@ -136,9 +136,22 @@ therefore sees `msg.sender == tx.origin == taker`, as with a real wallet.
   rebasing tokens show up as what a user really receives.
 - For an ERC-20 output, the balance before the swap is read with a separate `eth_call` at the same block. Reading
   it inside the proxy would warm the token's storage and make the swap cheaper than a real transaction.
-- **Block:** a transaction is simulated at the end of the pinned block, as a plain `eth_call` at that block runs
-  it: on the state after the block, with the block's own number, timestamp and base fee. No block overrides
-  are used. The coinbase is the node's.
+- **Block:** a transaction is simulated as the first transaction of the block after the pinned one, the block a
+  transaction sent at that moment lands in: on the state after the pinned block, with the next block's number and
+  timestamp as block overrides. Both are the real ones: the simulation waits until the node has the next block and
+  reads them from it. The other block fields are the pinned block's; the coinbase is the node's.
+- **pAMM venues (Ethereum):** a pAMM venue prices from a quote its maker writes on chain for one block, in front
+  of that block's trades. On the state after the pinned block a venue only finds the pinned block's quote, which
+  it refuses as stale. Titan's builder streams the state these writes leave behind, per maker and per slot, as
+  state overrides (`wss://eu.data.titanbuilder.xyz/ws/pamm_quote_stream_v2`, completed from `titan_getPammVenues`
+  on every connect). On a chain whose config names a Titan feed the next block also gets the state Titan built it
+  with: the last state Titan streamed for the block's slot before it moved on to the next slot, every maker's on
+  top of each other. A maker that withdrew its quote adds nothing. That state is final a second or two after the
+  block, and the simulation waits for it. When the stream does not show it (Titan sent no state for the slot,
+  the stream reconnected before the slot ended, or Titan names another block for the slot), the round is dropped
+  (section 1, "Our failures are never an aggregator's").
+- The round stores the next block, its timestamp and its pAMM state (`t0Next`, `t30Next` in the round API), so
+  `resim` runs the same simulations.
 
 ### 2.3 Gas price and gas limit
 
@@ -147,16 +160,19 @@ by default are set like in a real transaction:
 
 - **Gas price:** the base fee of the T0 block plus the median of the last 20 blocks' median priority fees. On a
   chain without a base fee: the median of the gas prices paid.
-- **Gas limit:** a probe at the chain's per-transaction gas cap measures the gas the swap uses. The measured run
-  then gets 1.5 × that, at most the cap, plus a fixed allowance for the proxy's own work, so the router sees
-  about the `gasleft()` it would see in a real transaction. A swap that fails the probe keeps the cap.
-- **A swap that needs more gas than it uses:** a transaction can need a higher limit than the gas it burns, for
-  example when it checks `gasleft()` before a branch that did not run. If the swap fails with 1.5 × its gas, its
-  limit becomes the node's `eth_estimateGas` for the transaction, with the same state overrides, sent by the
-  taker as a plain account: the smallest limit with which it does not fail, which is what a wallet that
-  estimates sends at least. It runs at the end of the pinned block, like every simulation. The swap is then run
-  again with that limit. If the estimate fails, or is no higher than the limit the swap already failed with, the
-  failed run stands.
+- **Gas limit:** set as wallets and swap interfaces set it: the node's `eth_estimateGas` for the transaction, times
+  1.5, at most the chain's per-transaction gas cap. 1.5 is the margin MetaMask adds on its default RPCs (its remote
+  setting `confirmations_gas_buffer`, December 2026), and the one Rabby and KyberSwap's widget add; swap interfaces
+  use 1.1 to 1.8. Aggregators' own gas limits are not used: they would make the limit each aggregator's choice. The
+  estimate is asked for as a wallet asks for it: for the transaction itself, sent by the taker as a plain account,
+  at the pinned block, the latest one a wallet knows, without block overrides and without the next block's pAMM
+  state. Only the taker's balance and approval are set (section 2.2): a wallet holds what it sells. The swap then
+  runs once with that limit, plus a fixed allowance for the proxy's own work, so the router sees about the
+  `gasleft()` it would see in a real transaction. A swap that needs more gas in the next block than the limit runs
+  out of gas, as it would when a wallet sends it.
+- **A failed estimate is a revert:** a wallet cannot set a limit for a transaction whose estimate fails, and warns
+  that it will fail. Such a quote counts as a revert at T0, with the node's reason after `gas estimate:`, is not
+  simulated, and has no gas limit.
 
 **Gas of a transaction:** what the swap would use as a transaction of its own. It is the gas the proxy measured
 around its call, minus what the call costs that a transaction does not (2,600 for the cold target; with value,
@@ -166,16 +182,18 @@ node: a USDC transfer through the proxy measures 62,240 gas, against the node's 
 
 ### 2.4 T0 and T30
 
-- **T0:** every `ok` transaction, at the end of the block the aggregators were asked at.
-- **T30:** every transaction that succeeded at T0, again: the same transaction with the same gas limit, at the
-  end of the latest block 30 s after T0, as if the user had signed it at T0 and it landed 30 s later. All T30
+- **T0:** every `ok` transaction, in the block after the one the aggregators were asked at.
+- **T30:** every transaction that succeeded at T0, again: the same transaction with the same gas limit, in the
+  block after the latest block 30 s after T0, as if the user had signed it at T0 and sent it 30 s later. All T30
   simulations of a round run in the same block.
 
 ### 2.5 Known limitations
 
-- Every transaction is simulated at the end of a block that is already built, with that block's number and
-  timestamp. A real transaction lands in a later block, where other transactions may run ahead of it and the
-  timestamp is later; that, and what depends on the block builder, cannot be simulated. T30 is the backstop.
+- Every transaction is simulated as the first of its block. In the real block other transactions may run ahead of
+  it; that, and what else depends on the block's builder, cannot be simulated. T30 is the backstop.
+- The pAMM state is the one the makers gave Titan for the slot, which is what a block Titan builds contains. Titan
+  does not build every block, and another builder's block can carry other writes of the makers. Pools and venues
+  that Titan does not stream are simulated as the pinned block left them.
 - Rollup L1 data fees are not counted. Since blobs (EIP-4844) they are far below 1 bp: measured on Base, a 2 KB
   swap's L1 fee was about 4% of its L2 gas cost. The calldata's L2 gas is counted.
 - The taker is a contract during the simulation. Wallets with code (EIP-7702) are common, so a router cannot
@@ -254,6 +272,19 @@ aggregator and the token slots API. Nordstern's adapter follows the same rules a
 storage slots are the same for every aggregator, so the slots API cannot favor one.
 
 ## Changelog
+
+### 0.6 (2026-12-13)
+
+- Transactions are simulated in the block after the pinned one, where they would really land, with that block's
+  real number and timestamp, read from the node once it has the block (section 2.2). 0.3 and 0.4 simulated there
+  with a timestamp derived from the block time, 0.5 at the end of the pinned block, where a pAMM venue's quote is
+  stale: every transaction that routed through one reverted or measured another route's price.
+- On Ethereum the next block gets the state of the pAMM venues that Titan's builder built it with (section 2.2).
+- The gas limit is the node's `eth_estimateGas` at the pinned block, without block overrides, times 1.5, as
+  wallets and swap interfaces set it (section 2.3). Before, it was 1.5 × the gas the swap used in a probe at the
+  cap, with the estimate only for swaps that failed with that. A swap whose estimate fails counts as a revert. A
+  quote costs one estimate and one run at T0 instead of a probe and a run.
+- A round stores its next blocks (`t0Next`, `t30Next`), and `resim` simulates in them.
 
 ### 0.5 (2026-12-13)
 

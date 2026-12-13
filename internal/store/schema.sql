@@ -26,6 +26,16 @@ CREATE TABLE IF NOT EXISTS rounds (
   collector_version   text NOT NULL
 );
 
+-- Since methodology 0.6: the block after t0_block (t30_block) the swaps were simulated in, its
+-- timestamp and, on a chain with a Titan feed, the pAMM state Titan built it with (sim.Next).
+-- NULL in older rounds. Checked first, so that a start does not wait for the table lock behind a
+-- long read.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'rounds' AND column_name = 't0_next') THEN
+    ALTER TABLE rounds ADD COLUMN t0_next jsonb, ADD COLUMN t30_next jsonb;
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS rounds_chain_started ON rounds (chain_id, started_at);
 CREATE INDEX IF NOT EXISTS rounds_started ON rounds (started_at); -- settle_metrics (internal/stats/metrics.sql)
 

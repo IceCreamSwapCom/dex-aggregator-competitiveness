@@ -7,26 +7,33 @@ package api
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/sim"
 )
 
 // Round is one stored round.
 type Round struct {
-	ID                 string    `json:"id"`
-	Region             string    `json:"region"`
-	ChainID            uint64    `json:"chainId"`
-	TokenIn            string    `json:"tokenIn"`
-	TokenOut           string    `json:"tokenOut"`
-	TokenInNative      bool      `json:"tokenInNative"` // the native coin or its wrapped token
-	TokenOutNative     bool      `json:"tokenOutNative"`
-	AmountIn           string    `json:"amountIn"`
-	SizeBucket         string    `json:"sizeBucket"`
-	SlippageBps        int       `json:"slippageBps"`
-	Taker              string    `json:"taker"`
-	StartedAt          time.Time `json:"startedAt"`
-	T0Block            uint64    `json:"t0Block"`
-	T0GasPrice         string    `json:"t0GasPrice"`
-	T30Block           uint64    `json:"t30Block"`
-	T30GasPrice        string    `json:"t30GasPrice"`
+	ID             string    `json:"id"`
+	Region         string    `json:"region"`
+	ChainID        uint64    `json:"chainId"`
+	TokenIn        string    `json:"tokenIn"`
+	TokenOut       string    `json:"tokenOut"`
+	TokenInNative  bool      `json:"tokenInNative"` // the native coin or its wrapped token
+	TokenOutNative bool      `json:"tokenOutNative"`
+	AmountIn       string    `json:"amountIn"`
+	SizeBucket     string    `json:"sizeBucket"`
+	SlippageBps    int       `json:"slippageBps"`
+	Taker          string    `json:"taker"`
+	StartedAt      time.Time `json:"startedAt"`
+	T0Block        uint64    `json:"t0Block"`
+	T0GasPrice     string    `json:"t0GasPrice"`
+	T30Block       uint64    `json:"t30Block"`
+	T30GasPrice    string    `json:"t30GasPrice"`
+	// T0Next (T30Next), from methodology 0.6: the swaps ran as the first transactions of the block
+	// after T0Block (T30Block), with its timestamp and, on a chain with a Titan feed, the pAMM
+	// state Titan built it with. Unset in older rounds (METHODOLOGY.md, changelog).
+	T0Next             *sim.Next `json:"t0Next,omitempty"`
+	T30Next            *sim.Next `json:"t30Next,omitempty"`
 	MethodologyVersion string    `json:"methodologyVersion"`
 	CollectorVersion   string    `json:"collectorVersion"`
 	Quotes             []Quote   `json:"quotes"`

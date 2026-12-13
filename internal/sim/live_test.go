@@ -51,9 +51,9 @@ func TestLiveTransferGas(t *testing.T) {
 	// The node's own estimate for the same transfer, sent by the sender as a plain
 	// account. An estimate is the smallest gas limit that works, which is a little
 	// above the gas used (EIP-2200 wants 2,300 gas left at every SSTORE).
-	estimate, ok, err := s.estimateGas(ctx, b, sw)
-	if err != nil || !ok {
-		t.Fatal(ok, err)
+	estimate, revert, err := s.estimateGas(ctx, b, sw)
+	if err != nil || revert != "" {
+		t.Fatal(revert, err)
 	}
 	t.Logf("block %d, gas price %s wei, transfer gas %d (node estimate %d)", b.Number, b.GasPrice, r.Gas, estimate)
 	if !r.Success || r.Gas > estimate || r.Gas+3_000 < estimate {

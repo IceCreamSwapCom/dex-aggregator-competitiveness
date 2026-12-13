@@ -1,7 +1,9 @@
 // Package round runs one benchmark round: pick a trade, ask every aggregator
 // at the same moment, simulate every answer at the block they were asked at
 // (T0), and the same transactions again at the head block staleDelay later
-// (T30).
+// (T30). Both run in the block after the pinned one, the block a transaction
+// sent then lands in, with the pAMM state Titan built it with on a chain with a
+// Titan feed.
 package round
 
 import (
@@ -34,6 +36,11 @@ type Runner struct {
 	Aggregators []aggregator.Aggregator // all of the config's, on every chain
 	Region      string
 	Version     string // of the collector
+	// Pamm is set on a chain with a Titan feed (config.Chain.Titan): the pAMM state a block
+	// was built with (pamm.Titan.State).
+	Pamm interface {
+		State(ctx context.Context, number, timestamp uint64) (sim.State, error)
+	}
 }
 
 // trade is what a round sells.
@@ -82,6 +89,9 @@ func (r *Runner) Run(ctx context.Context) (*store.Round, error) {
 			quoted = append(quoted, e)
 		}
 	}
+	if b0.Next, err = r.next(ctx, b0); err != nil {
+		return nil, fmt.Errorf("T0: %w", err)
+	}
 	if err := r.prepareSwaps(ctx, b0, quoted, t, taker); err != nil {
 		return nil, err
 	}
@@ -98,6 +108,9 @@ func (r *Runner) Run(ctx context.Context) (*store.Round, error) {
 	b30, err := r.Sim.Pin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("pinning T30: %w", err)
+	}
+	if b30.Next, err = r.next(ctx, b30); err != nil {
+		return nil, fmt.Errorf("T30: %w", err)
 	}
 	err = each(quoted, func(e *entry) error {
 		if !e.t0Ok {
@@ -118,13 +131,30 @@ func (r *Runner) Run(ctx context.Context) (*store.Round, error) {
 		Region: r.Region, ChainID: r.Chain.ID, TokenIn: strings.ToLower(t.in.Address), TokenOut: strings.ToLower(t.out.Address),
 		TokenInNative: t.in.CountsAsNative(), TokenOutNative: t.out.CountsAsNative(),
 		AmountIn: t.amount, SizeBucket: t.bucket, SlippageBps: t.slippageBps, Taker: taker, StartedAt: started,
-		T0Block: b0.Number, T0GasPrice: b0.GasPrice, T30Block: b30.Number, T30GasPrice: b30.GasPrice,
+		T0Block: b0.Number, T0GasPrice: b0.GasPrice, T30Block: b30.Number, T30GasPrice: b30.GasPrice, T0Next: b0.Next, T30Next: b30.Next,
 		MethodologyVersion: r.Config.MethodologyVersion, CollectorVersion: r.Version,
 	}
 	for _, e := range entries {
 		out.Quotes = append(out.Quotes, e.q)
 	}
 	return out, nil
+}
+
+// next is the block after b, as b's swaps run in it: its timestamp and, on a
+// chain with a Titan feed, the pAMM state it was built with. It waits for the
+// block.
+func (r *Runner) next(ctx context.Context, b sim.Block) (*sim.Next, error) {
+	t, err := r.Sim.NextTime(ctx, b.Number)
+	if err != nil {
+		return nil, err
+	}
+	next := &sim.Next{Time: t}
+	if r.Pamm != nil {
+		if next.State, err = r.Pamm.State(ctx, b.Number+1, t); err != nil {
+			return nil, err
+		}
+	}
+	return next, nil
 }
 
 // quoteAll asks every aggregator at once and waits for all of them.

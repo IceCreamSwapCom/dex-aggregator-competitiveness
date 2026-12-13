@@ -6,10 +6,12 @@ import (
 	"errors"
 	"math/big"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/api"
+	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/sim"
 )
 
 // TestInsert needs a Postgres it may create tables in:
@@ -93,6 +95,26 @@ func TestInsert(t *testing.T) {
 	if string(gotJSON) != string(wantJSON) {
 		t.Errorf("round =\n%s\nwant\n%s", gotJSON, wantJSON)
 	}
+	// A round on a chain with a Titan feed keeps the next blocks it ran in.
+	r.T0Next = &sim.Next{Time: 1797155663, State: sim.State{"0xda7afeed021eafc1c1af9c362de477dad0396b81": {StateDiff: map[string]string{"0x01": "0x02"}}}}
+	r.T30Next = &sim.Next{Time: 1797155699, State: sim.State{}}
+	id2, err := s.Insert(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Round(ctx, id2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.T0Next, r.T0Next) || !reflect.DeepEqual(got.T30Next, r.T30Next) {
+		t.Errorf("next blocks %+v / %+v, want %+v / %+v", got.T0Next, got.T30Next, r.T0Next, r.T30Next)
+	}
+	for _, q := range []string{`DELETE FROM quotes WHERE round_id = $1`, `DELETE FROM rounds WHERE id = $1`} {
+		if _, err := s.pool.Exec(ctx, q, id2); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if _, err := s.Round(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing round: %v", err)
 	}

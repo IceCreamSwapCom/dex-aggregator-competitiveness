@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
-	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -55,6 +56,9 @@ type node struct {
 	calls   []map[string]any // swap eth_calls: gas, block and block overrides
 	methods map[string]int   // every call by kind, to hold the RPC budget
 	fail    string           // method that answers with an error the node, not the swap, caused
+
+	estimates      []string // block/parameter count of every eth_estimateGas
+	estimateRevert bool     // every swap reverts in eth_estimateGas
 }
 
 func (n *node) serve(t *testing.T) *rpc.Client {
@@ -79,7 +83,16 @@ func (n *node) serve(t *testing.T) *rpc.Client {
 			n.pins++
 			resp["result"] = map[string]any{"oldestBlock": "0x" + strconv.Itoa(n.pins*10), "baseFeePerGas": []string{"0x64", "0x64"},
 				"gasUsedRatio": []float64{0.5}, "reward": [][]string{{"0x2"}}}
-		case "eth_getBlockByNumber": // block 0x10 at 0x1000 s, 0x20 at 0x2000 s
+		case "eth_estimateGas": // 200,000 gas, at the pinned block without block overrides
+			var block string
+			_ = json.Unmarshal(req.Params[1], &block)
+			n.estimates = append(n.estimates, fmt.Sprintf("%s/%d", block, len(req.Params)))
+			if n.estimateRevert {
+				resp["error"] = map[string]any{"code": 3, "message": "execution reverted: stale quote"}
+				break
+			}
+			resp["result"] = "0x30d40"
+		case "eth_getBlockByNumber": // block 0x11 at 0x11000 s, 0x21 at 0x21000 s
 			var block string
 			_ = json.Unmarshal(req.Params[0], &block)
 			resp["result"] = map[string]string{"timestamp": strings.TrimSuffix(block, "0") + "000"}
@@ -97,7 +110,10 @@ func (n *node) serve(t *testing.T) *rpc.Client {
 				resp["result"] = "0x" + hex.EncodeToString(make([]byte, 32))
 				break
 			}
-			n.calls = append(n.calls, map[string]any{"gas": call["gas"], "block": block, "next": next["number"] + "@" + next["time"]})
+			var state map[string]json.RawMessage
+			_ = json.Unmarshal(req.Params[2], &state)
+			_, quoted := state[quoteStore]
+			n.calls = append(n.calls, map[string]any{"gas": call["gas"], "block": block, "next": next["number"] + "@" + next["time"], "pamm": quoted})
 			resp["result"] = proxyReturn(block == "0x10", 990, 120_000)
 		}
 		_ = json.NewEncoder(w).Encode(resp)
@@ -200,20 +216,25 @@ func TestRound(t *testing.T) {
 	if good.T0 == nil || !good.T0.Success || good.T0.AmountOut.Int64() != 990 || good.T0.Gas != wantGas {
 		t.Fatalf("T0 = %+v", good.T0)
 	}
-	if want := uint64(math.Ceil(1.5 * float64(wantGas))); good.GasLimit != want {
-		t.Errorf("gas limit = %d, want %d", good.GasLimit, want)
+	if good.GasLimit != 300_000 { // 1.5 × the estimate
+		t.Errorf("gas limit = %d", good.GasLimit)
+	}
+	if !slices.Equal(n.estimates, []string{"0x10/3"}) {
+		t.Errorf("estimates = %v", n.estimates)
 	}
 	if good.T30 == nil || good.T30.Success {
 		t.Errorf("T30 = %+v", good.T30)
 	}
-	// Probe and measured run at T0, then one run at T30 with the same gas as the measured run.
-	if len(n.calls) != 3 || n.calls[0]["block"] != "0x10" || n.calls[1]["block"] != "0x10" || n.calls[2]["block"] != "0x20" ||
-		n.calls[0]["gas"] != "0x1000000" || n.calls[1]["gas"] != n.calls[2]["gas"] {
-		t.Errorf("simulations = %v", n.calls)
+	// One run at T0 and one at T30, with the same gas.
+	if len(n.calls) != 2 || n.calls[0]["block"] != "0x10" || n.calls[1]["block"] != "0x20" || n.calls[0]["gas"] != n.calls[1]["gas"] {
+		t.Fatalf("simulations = %v", n.calls)
 	}
-	// Each at the end of its pinned block, without block overrides.
-	if n.calls[0]["next"] != "@" || n.calls[1]["next"] != "@" || n.calls[2]["next"] != "@" {
+	// Each in the block after its pinned block, with that block's number and time.
+	if n.calls[0]["next"] != "0x11@0x11000" || n.calls[1]["next"] != "0x21@0x21000" || n.calls[0]["pamm"] != false {
 		t.Errorf("block overrides = %v", n.calls)
+	}
+	if rd.T0Next == nil || rd.T0Next.Time != 0x11000 || rd.T0Next.State != nil || rd.T30Next == nil || rd.T30Next.Time != 0x21000 {
+		t.Errorf("next blocks %+v / %+v", rd.T0Next, rd.T30Next)
 	}
 	for _, q := range rd.Quotes[1:] {
 		if q.T0 != nil || q.T30 != nil {
@@ -221,20 +242,91 @@ func TestRound(t *testing.T) {
 		}
 	}
 
-	// The RPC budget of a round: a pin per block, the output balance once, and per
-	// usable quote a probe, the measured run and the T30 run.
-	want := map[string]int{"eth_feeHistory": 2, "eth_call": 3}
+	// The RPC budget of a round: a pin and the next block's header per block, the
+	// output balance once, and per usable quote the gas estimate, the T0 run and the
+	// T30 run.
+	want := map[string]int{"eth_feeHistory": 2, "eth_getBlockByNumber": 2, "eth_estimateGas": 1, "eth_call": 2}
 	if !aggregator.IsNative(rd.TokenOut) {
-		want["eth_call"], want["balanceOf"] = 4, 1 // balanceOf is one of the eth_calls
+		want["eth_call"], want["balanceOf"] = 3, 1 // balanceOf is one of the eth_calls
 	}
 	if !maps.Equal(n.methods, want) {
 		t.Errorf("RPC calls = %v, want %v", n.methods, want)
 	}
 }
 
+// quoteStore is a pAMM quote store the fake Titan feed has a slot of.
+const quoteStore = "0xda7afeed021eafc1c1af9c362de477dad0396b81"
+
+// titan is a fake Titan feed.
+type titan struct {
+	mu    sync.Mutex
+	asked []string // number@timestamp
+	err   error
+}
+
+func (f *titan) State(_ context.Context, number, timestamp uint64) (sim.State, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, fmt.Sprintf("%#x@%#x", number, timestamp))
+	return sim.State{quoteStore: {StateDiff: map[string]string{"0x01": "0x02"}}}, f.err
+}
+
+// On a chain with a Titan feed T0 and T30 run in the block after their pinned
+// block with the pAMM state the block was built with, and the round stores it.
+func TestRoundPamm(t *testing.T) {
+	ok := fakeAgg{id: "good", quote: func(_ context.Context, req aggregator.Request) (*aggregator.Quote, error) { return swapQuote(req), nil }}
+	n, feed := &node{}, &titan{}
+	r := runner(t, n, ok)
+	r.Pamm = feed
+	rd, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(feed.asked, []string{"0x11@0x11000", "0x21@0x21000"}) {
+		t.Errorf("feed asked for %v", feed.asked)
+	}
+	if rd.T0Next == nil || len(rd.T0Next.State) != 1 || rd.T30Next == nil || len(rd.T30Next.State) != 1 {
+		t.Errorf("next blocks %+v / %+v", rd.T0Next, rd.T30Next)
+	}
+	want := []string{"0x11@0x11000", "0x21@0x21000"}
+	for i, c := range n.calls {
+		if c["next"] != want[i] || c["pamm"] != true {
+			t.Errorf("simulation %d = %v, want %s with the pAMM state", i, c, want[i])
+		}
+	}
+	if len(n.calls) != 2 {
+		t.Errorf("simulations = %v", n.calls)
+	}
+
+	// Without Titan's state for the block the round is dropped.
+	r = runner(t, &node{}, ok)
+	r.Pamm = &titan{err: errors.New("titan: no pAMM state for slot 7 (block 17)")}
+	if _, err := r.Run(context.Background()); err == nil {
+		t.Error("a round without the pAMM state was not dropped")
+	}
+}
+
+// A swap whose gas estimate fails is a revert at T0, as a wallet cannot send it,
+// and runs neither at T0 nor at T30.
+func TestEstimateRevert(t *testing.T) {
+	ok := fakeAgg{id: "good", quote: func(_ context.Context, req aggregator.Request) (*aggregator.Quote, error) { return swapQuote(req), nil }}
+	n := &node{estimateRevert: true}
+	rd, err := runner(t, n, ok).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := rd.Quotes[0]
+	if q.T0 == nil || q.T0.Success || q.T0.Revert != "gas estimate: execution reverted: stale quote" || q.T30 != nil || q.GasLimit != 0 {
+		t.Errorf("quote = %+v, T0 %+v", q, q.T0)
+	}
+	if len(n.calls) != 0 {
+		t.Errorf("simulations = %v", n.calls)
+	}
+}
+
 func TestNodeFailureDropsRound(t *testing.T) {
 	ok := fakeAgg{id: "good", quote: func(_ context.Context, req aggregator.Request) (*aggregator.Quote, error) { return swapQuote(req), nil }}
-	for _, method := range []string{"eth_feeHistory", "eth_call"} {
+	for _, method := range []string{"eth_feeHistory", "eth_getBlockByNumber", "eth_estimateGas", "eth_call"} {
 		if _, err := runner(t, &node{fail: method}, ok).Run(context.Background()); err == nil {
 			t.Errorf("%s failing: the round was not dropped", method)
 		}

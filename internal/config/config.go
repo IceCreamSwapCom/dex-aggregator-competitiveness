@@ -25,7 +25,7 @@ type Config struct {
 	RoundsPerMinute    float64  `json:"roundsPerMinute"`    // per collector, over all chains
 	QuoteTimeout       Duration `json:"quoteTimeout"`       // per aggregator, all of its calls included
 	StaleDelay         Duration `json:"staleDelay"`         // from the T0 block to the T30 block
-	GasLimitMultiplier float64  `json:"gasLimitMultiplier"` // gas limit = multiplier × gas the swap uses
+	GasLimitMultiplier float64  `json:"gasLimitMultiplier"` // gas limit = multiplier × the node's eth_estimateGas, as wallets set it
 	SlippageBps        struct {
 		Default int `json:"default"`
 		Stable  int `json:"stable"` // when both tokens are stablecoins
@@ -41,12 +41,26 @@ type Chain struct {
 	ID        uint64           `json:"id"`
 	Name      string           `json:"name"`
 	MaxTxGas  uint64           `json:"maxTxGas"`  // the most gas one transaction may use
-	BlockTime Duration         `json:"blockTime"` // the time between two blocks; resim re-simulates rounds of methodology 0.3 and 0.4 that much after their block
+	BlockTime Duration         `json:"blockTime"` // the time between two blocks: how often the collector asks for the next block; resim re-simulates rounds of methodology 0.3 and 0.4 that much after their block
 	Weight    int              `json:"weight"`    // a round is on this chain with probability weight / sum of all chains' weights
 	DefiLlama string           `json:"defillama"` // the chain's name in DefiLlama's aggregator volumes, for cmd/distribution
 	Derived   *Derived         `json:"derived,omitempty"`
 	Tokens    map[string]Token `json:"tokens"`
 	Pairs     []Pair           `json:"pairs"`
+	// Titan, when set, adds to the block the chain's swaps are simulated in the state of the
+	// pAMM venues that Titan's builder built the block with.
+	Titan *Titan `json:"titan,omitempty"`
+}
+
+// Titan is the feed of Titan's pAMM state overrides: the state each pAMM venue's maker
+// writes in front of the trades of a block, which is valid for that block only.
+type Titan struct {
+	// URL is Titan's data host: the stream is wss://{host}/ws/pamm_quote_stream_v2, the
+	// snapshot that fills it in on every connect https://{host}/data (titan_getPammVenues).
+	URL string `json:"url"`
+	// BeaconGenesis is the chain's beacon genesis time (unix seconds): Titan names a block by
+	// its slot, and the block's timestamp is BeaconGenesis + slot × blockTime.
+	BeaconGenesis uint64 `json:"beaconGenesis"`
 }
 
 // Derived is what cmd/distribution derived a chain's weights from: the router
@@ -200,6 +214,10 @@ func (ch Chain) check() error {
 		return errors.New("weight must be positive")
 	case len(ch.Pairs) == 0:
 		return errors.New("no pairs")
+	case ch.Titan != nil && (!strings.HasPrefix(ch.Titan.URL, "https://") || ch.Titan.BeaconGenesis == 0):
+		return errors.New("titan needs an https url and the beacon genesis time")
+	case ch.Titan != nil && ch.BlockTime.Duration%time.Second != 0:
+		return errors.New("titan needs a block time of whole seconds: it is the slot time")
 	}
 	for name, t := range ch.Tokens {
 		if !isAddress(t.Address) {

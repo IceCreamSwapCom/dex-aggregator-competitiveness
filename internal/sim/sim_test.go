@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -236,7 +239,7 @@ func TestPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || b.Number != 42 || b.Time != 0 || b.BaseFee.Int64() != 1000 || b.GasPrice.Int64() != 1003 { // median tip of 1, 2, 3, 5, 100
+	if calls != 1 || b.Number != 42 || b.Next != nil || b.BaseFee.Int64() != 1000 || b.GasPrice.Int64() != 1003 { // median tip of 1, 2, 3, 5, 100
 		t.Errorf("%d calls, block = %+v", calls, b)
 	}
 }
@@ -254,44 +257,164 @@ func TestPinLegacyChain(t *testing.T) {
 	}
 }
 
-// resim reads a block's timestamp to re-simulate a round of methodology 0.3 or
-// 0.4 in the next block.
 func TestTimestamp(t *testing.T) {
 	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){"eth_getBlockByNumber": header})
-	if ts, err := New(node, base, 1.5).Timestamp(context.Background(), 42); err != nil || ts != 0x6900 {
-		t.Errorf("timestamp = %d, %v", ts, err)
+	s := New(node, base, 1.5)
+	if ts, ok, err := s.Timestamp(context.Background(), 0x2a); err != nil || !ok || ts != 0x6900 {
+		t.Errorf("block 42: %d, %v, %v", ts, ok, err)
+	}
+	if _, ok, err := s.Timestamp(context.Background(), 0x2b); err != nil || ok {
+		t.Errorf("block 43, which the node does not have yet: %v, %v", ok, err)
 	}
 }
 
-// header answers eth_getBlockByNumber for block 42 (0x2a), at time 0x6900.
+// header answers eth_getBlockByNumber for block 42 (0x2a), at time 0x6900. The
+// node does not have the blocks after it.
 func header(p []json.RawMessage) (any, *rpc.Error) {
 	var n string
 	if err := json.Unmarshal(p[0], &n); err != nil || n != "0x2a" {
-		return nil, &rpc.Error{Code: -32000, Message: "header not found"}
+		return nil, nil
 	}
 	return map[string]string{"number": "0x2a", "timestamp": "0x6900"}, nil
 }
 
-// With Time set, as resim sets it for rounds of methodology 0.3 and 0.4, a swap
-// runs in the block after the pinned one: its number + 1, its time + the block
-// time.
+// NextTime waits for the next block.
+func TestNextTime(t *testing.T) {
+	asked := 0
+	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
+		"eth_getBlockByNumber": func(p []json.RawMessage) (any, *rpc.Error) {
+			if asked++; string(p[0]) != `"0x2b"` || asked < 3 {
+				return nil, nil
+			}
+			return map[string]string{"number": "0x2b", "timestamp": "0x6902"}, nil
+		},
+	})
+	ch := base
+	ch.BlockTime.Duration = time.Millisecond
+	if ts, err := New(node, ch, 1.5).NextTime(context.Background(), 0x2a); err != nil || ts != 0x6902 || asked != 3 {
+		t.Errorf("NextTime = %d, %v after %d calls", ts, err, asked)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := New(node, ch, 1.5).NextTime(ctx, 0x2b); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("NextTime for a block that does not come: %v", err)
+	}
+}
+
+// With Next set a swap runs in the block after the pinned one: block number +
+// 1, Next's time, and Next's state under the taker's.
 func TestRunNextBlock(t *testing.T) {
 	var next map[string]string
+	var state State
 	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
 		"eth_call": func(p []json.RawMessage) (any, *rpc.Error) {
-			if len(p) != 4 || json.Unmarshal(p[3], &next) != nil {
+			if len(p) != 4 || string(p[1]) != `"0x100"` || json.Unmarshal(p[2], &state) != nil || json.Unmarshal(p[3], &next) != nil {
 				return nil, &rpc.Error{Code: -32602, Message: "no block overrides"}
 			}
 			return proxyReturn(true, 990, 150_000, nil), nil
 		},
 	})
 	b := block
-	b.Time = 0x6900
+	b.Next = &Next{Time: 0x6902, State: State{
+		"0xda7afeed021eafc1c1af9c362de477dad0396b81": {StateDiff: map[string]string{"0x01": "0x02"}},
+		strings.ToLower(usdc):                        {StateDiff: map[string]string{"0x" + strings.Repeat("11", 32): "0x05", "0x03": "0x04"}},
+	}}
 	if _, err := New(node, base, 1.5).Run(context.Background(), b, erc20Swap(), 300_000); err != nil {
 		t.Fatal(err)
 	}
 	if len(next) != 2 || next["number"] != "0x101" || next["time"] != "0x6902" {
 		t.Errorf("block overrides = %v", next)
+	}
+	quote, in, proxy := state["0xda7afeed021eafc1c1af9c362de477dad0396b81"], state[strings.ToLower(usdc)], state[strings.ToLower(taker)]
+	if len(state) != 3 || quote.StateDiff["0x01"] != "0x02" || proxy.Code != proxyCode {
+		t.Errorf("state = %v", state)
+	}
+	// the taker's balance slot is the taker's, the venue's slot of the token stays
+	if len(in.StateDiff) != 3 || in.StateDiff["0x"+strings.Repeat("11", 32)] != "0x"+fmt.Sprintf("%064x", 1_000_000) || in.StateDiff["0x03"] != "0x04" {
+		t.Errorf("tokenIn override = %v", in)
+	}
+	if len(b.Next.State) != 2 || len(b.Next.State[strings.ToLower(usdc)].StateDiff) != 2 {
+		t.Errorf("Run changed the block's state: %v", b.Next.State)
+	}
+}
+
+func TestStateWith(t *testing.T) {
+	s := State{
+		"0xa": {Balance: "0x1", State: map[string]string{"0x1": "0x1"}},
+		"0xb": {Nonce: "0x2"},
+	}
+	got := s.with(State{
+		"0xa": {StateDiff: map[string]string{"0x2": "0x2"}},
+		"0xb": {Balance: "0x9", StateDiff: map[string]string{"0x3": "0x3"}},
+		"0xc": {Code: "0x00"},
+	})
+	want := State{
+		"0xa": {Balance: "0x1", State: map[string]string{"0x1": "0x1", "0x2": "0x2"}},
+		"0xb": {Balance: "0x9", Nonce: "0x2", StateDiff: map[string]string{"0x3": "0x3"}},
+		"0xc": {Code: "0x00"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("with = %v, want %v", got, want)
+	}
+	if len(s["0xa"].State) != 1 {
+		t.Errorf("with changed its receiver: %v", s)
+	}
+	if got := State(nil).with(State{"0xc": {Code: "0x00"}}); len(got) != 1 {
+		t.Errorf("nil.with = %v", got)
+	}
+}
+
+// The node must run eth_call with the state and block overrides it is given.
+func TestCheckNode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		chainID   string
+		blockTime bool // the node honours the block overrides in eth_call
+		estimate  bool // the node honours the state overrides in eth_estimateGas
+		wantErr   bool
+	}{
+		"honours":                   {chainID: "0x2105", blockTime: true, estimate: true},
+		"ignores block override":    {chainID: "0x2105", estimate: true, wantErr: true},
+		"ignores estimate override": {chainID: "0x2105", blockTime: true, wantErr: true},
+		"other chain":               {chainID: "0x1", blockTime: true, estimate: true, wantErr: true},
+	} {
+		node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
+			"eth_chainId": func([]json.RawMessage) (any, *rpc.Error) { return tc.chainID, nil },
+			"eth_feeHistory": func([]json.RawMessage) (any, *rpc.Error) {
+				return map[string]any{"oldestBlock": "0x17", "baseFeePerGas": []string{"0x1", "0x1"}, "gasUsedRatio": []float64{0.5}, "reward": [][]string{{"0x1"}}}, nil
+			},
+			"eth_getBlockByNumber": func([]json.RawMessage) (any, *rpc.Error) {
+				return map[string]string{"number": "0x17", "timestamp": "0x6900"}, nil
+			},
+			"eth_call": func(p []json.RawMessage) (any, *rpc.Error) {
+				var call map[string]string
+				var next map[string]string
+				if json.Unmarshal(p[0], &call) != nil || len(p) != 4 || json.Unmarshal(p[3], &next) != nil ||
+					next["number"] != "0x18" || next["time"] != "0x6901" {
+					return nil, &rpc.Error{Code: -32602, Message: "unexpected params"}
+				}
+				if call["to"] != "0x00000000000000000000000000000000000b0b03" {
+					return proxyReturn(true, 0, 21_000, nil), nil
+				}
+				now := int64(0x6900)
+				if tc.blockTime {
+					now = 0x6901
+				}
+				return "0x" + hex.EncodeToString(word(big.NewInt(now))), nil
+			},
+			"eth_estimateGas": func(p []json.RawMessage) (any, *rpc.Error) {
+				var state State
+				if len(p) != 3 || json.Unmarshal(p[2], &state) != nil {
+					return nil, &rpc.Error{Code: -32602, Message: "unexpected params"}
+				}
+				if tc.estimate && state["0x00000000000000000000000000000000000b0b04"].Code == revertCode {
+					return nil, &rpc.Error{Code: 3, Message: "execution reverted"}
+				}
+				return "0x5208", nil
+			},
+		})
+		if err := New(node, base, 1.5).CheckNode(context.Background()); (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }
 
@@ -315,96 +438,75 @@ func TestGasLimit(t *testing.T) {
 	}
 }
 
+// A swap runs once, with gasLimitMultiplier × the node's estimate, at most
+// the cap. A swap whose estimate fails is a revert and does not run.
 func TestMeasure(t *testing.T) {
-	for _, probeOk := range []bool{true, false} {
-		var gas []string
-		node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
-			"eth_call": func(p []json.RawMessage) (any, *rpc.Error) {
-				var call map[string]string
-				_ = json.Unmarshal(p[0], &call)
-				gas = append(gas, call["gas"])
-				return proxyReturn(probeOk, 5, 100_000, nil), nil
-			},
-		})
-		limit, r, err := New(node, base, 1.5).Measure(context.Background(), block, erc20Swap())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !probeOk {
-			if limit != 16_777_216 || r.Success || !slices.Equal(gas, []string{"0x1000000"}) {
-				t.Errorf("failed probe: limit %d, %+v, gas %v", limit, r, gas)
-			}
-			continue
-		}
-		// txGas = 100,000 − 2,600 + 21,000 + 72 calldata gas = 118,472; × 1.5 = 177,708.
-		// The measured run's eth_call adds 177,708/63 and the proxy's 15,000: 195,528 = 0x2fbc8.
-		if limit != 177_708 || !r.Success || !slices.Equal(gas, []string{"0x1000000", "0x2fbc8"}) {
-			t.Errorf("limit %d, %+v, gas %v", limit, r, gas)
-		}
-	}
-}
-
-// A swap that needs more gas than it uses, here 250,000 for 100,000 used,
-// fails with 1.5 × what it uses. It then gets the node's eth_estimateGas for
-// the transaction as its limit and runs again with that.
-func TestMeasureNeedsMoreThanItUses(t *testing.T) {
-	const needs = 250_000
 	for name, tc := range map[string]struct {
 		estimate  any
 		estErr    *rpc.Error
 		wantLimit uint64
+		wantGas   string // of the eth_call
 		wantOk    bool
-		wantRuns  int
+		wantRev   string
 		wantErr   bool
 	}{
-		"estimate":                {estimate: hexBig(big.NewInt(needs)), wantLimit: needs, wantOk: true, wantRuns: 3},
-		"estimate fails":          {estErr: &rpc.Error{Code: 3, Message: "execution reverted"}, wantLimit: 177_708, wantRuns: 2},
-		"fails at the cap":        {estErr: &rpc.Error{Code: -32000, Message: "gas required exceeds allowance (16777216)"}, wantLimit: 177_708, wantRuns: 2},
-		"estimate below the fail": {estimate: hexBig(big.NewInt(150_000)), wantLimit: 177_708, wantRuns: 2},
-		"node rejects estimate":   {estErr: &rpc.Error{Code: -32602, Message: "invalid argument"}, wantRuns: 2, wantErr: true},
+		// 200,000 × 1.5 = 300,000; the call adds 300,000/63 and the proxy's 15,000: 319,761 = 0x4e111.
+		"estimate":         {estimate: "0x30d40", wantLimit: 300_000, wantGas: "0x4e111", wantOk: true},
+		"above the cap":    {estimate: "0xf42400", wantLimit: 16_777_216, wantGas: "0x1000000", wantOk: true},
+		"estimate reverts": {estErr: &rpc.Error{Code: 3, Message: "execution reverted: Too little received"}, wantRev: "gas estimate: execution reverted: Too little received"},
+		"fails at the cap": {estErr: &rpc.Error{Code: -32000, Message: "gas required exceeds allowance (16777216)"}, wantRev: "gas estimate: gas required exceeds allowance (16777216)"},
+		"node error":       {estErr: &rpc.Error{Code: -32602, Message: "invalid argument"}, wantErr: true},
+		"bad estimate":     {estimate: "0x0", wantErr: true},
 	} {
-		runs := 0
+		var gas []string
 		node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
+			"eth_estimateGas": func([]json.RawMessage) (any, *rpc.Error) { return tc.estimate, tc.estErr },
 			"eth_call": func(p []json.RawMessage) (any, *rpc.Error) {
-				runs++
 				var call map[string]string
 				_ = json.Unmarshal(p[0], &call)
-				callGas, _ := parseHexBig(call["gas"])
-				return proxyReturn(callGas.Int64() >= needs+needs/63+proxyGas, 5, 100_000, nil), nil
+				gas = append(gas, call["gas"])
+				return proxyReturn(true, 5, 180_000, nil), nil
 			},
-			"eth_estimateGas": func([]json.RawMessage) (any, *rpc.Error) { return tc.estimate, tc.estErr },
 		})
-		b := block
-		b.Time = 0x6900
-		limit, r, err := New(node, base, 1.5).Measure(context.Background(), b, erc20Swap())
+		limit, r, err := New(node, base, 1.5).Measure(context.Background(), block, erc20Swap())
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("%s: no error", name)
 			}
 			continue
 		}
-		if err != nil || limit != tc.wantLimit || r.Success != tc.wantOk || runs != tc.wantRuns {
-			t.Errorf("%s: limit %d, %+v, %d runs, err %v", name, limit, r, runs, err)
+		if err != nil || limit != tc.wantLimit || r.Success != tc.wantOk || r.Revert != tc.wantRev {
+			t.Errorf("%s: limit %d, %+v, err %v", name, limit, r, err)
+		}
+		wantCalls := []string{tc.wantGas}
+		if tc.wantGas == "" {
+			wantCalls = nil
+		}
+		if !slices.Equal(gas, wantCalls) {
+			t.Errorf("%s: eth_call gas %v, want %v", name, gas, wantCalls)
 		}
 	}
+}
 
-	// The estimate is for the transaction itself, sent by the taker as a plain
-	// account, with the state of the simulation and in the pinned block.
+// The estimate is for the transaction itself, sent by the taker as a plain
+// account, with the taker's state, at the pinned block as a wallet asks for it:
+// without block overrides and without the next block's pAMM state.
+func TestEstimateGas(t *testing.T) {
+	const needs = 250_000
 	var est []json.RawMessage
 	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
-		"eth_call": func([]json.RawMessage) (any, *rpc.Error) { return proxyReturn(false, 0, 100_000, nil), nil },
 		"eth_estimateGas": func(p []json.RawMessage) (any, *rpc.Error) {
 			est = p
 			return hexBig(big.NewInt(needs)), nil
 		},
 	})
 	b := block
-	b.Time = 0x6900
-	if _, ok, err := New(node, base, 1.5).estimateGas(context.Background(), b, erc20Swap()); err != nil || !ok {
-		t.Fatal(ok, err)
+	b.Next = &Next{Time: 0x6902, State: State{"0xda7afeed021eafc1c1af9c362de477dad0396b81": {StateDiff: map[string]string{"0x01": "0x02"}}}}
+	if gas, revert, err := New(node, base, 1.5).estimateGas(context.Background(), b, erc20Swap()); err != nil || revert != "" || gas != needs {
+		t.Fatal(gas, revert, err)
 	}
 	var call map[string]string
-	var overrides map[string]map[string]any
+	var overrides State
 	if len(est) != 3 || json.Unmarshal(est[0], &call) != nil || string(est[1]) != `"0x100"` ||
 		json.Unmarshal(est[2], &overrides) != nil {
 		t.Fatalf("eth_estimateGas params = %s", est)
@@ -413,12 +515,15 @@ func TestMeasureNeedsMoreThanItUses(t *testing.T) {
 		call["gas"] != "0x1000000" || call["gasPrice"] != "0x5dc" || call["value"] != "0x0" {
 		t.Errorf("call = %v", call)
 	}
-	takerOv := overrides[strings.ToLower(taker)]
-	if _, code := takerOv["code"]; code || takerOv["balance"] != hexBig(big.NewInt(16_777_216*1500)) {
-		t.Errorf("taker override = %v: no proxy, and the cap's gas cost", takerOv)
+	want := State{
+		strings.ToLower(taker): {Balance: hexBig(big.NewInt(16_777_216 * 1500))}, // no proxy, and the cap's gas cost
+		strings.ToLower(usdc): {StateDiff: map[string]string{
+			"0x" + strings.Repeat("11", 32): fmt.Sprintf("0x%064x", 1_000_000),
+			"0x" + strings.Repeat("22", 32): fmt.Sprintf("0x%064x", 1_000_000),
+		}},
 	}
-	if len(overrides[strings.ToLower(usdc)]["stateDiff"].(map[string]any)) != 2 {
-		t.Errorf("overrides = %v", overrides)
+	if !reflect.DeepEqual(overrides, want) {
+		t.Errorf("overrides = %v, want %v", overrides, want)
 	}
 }
 

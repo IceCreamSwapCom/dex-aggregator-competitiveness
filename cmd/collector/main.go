@@ -30,6 +30,7 @@ import (
 
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/aggregator"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/config"
+	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/pamm"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/round"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/rpc"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/sim"
@@ -153,6 +154,11 @@ func setUpChain(ctx context.Context, cfg *config.Config, ch config.Chain, slotsA
 		return nil, fmt.Errorf("RPC: %w", err)
 	}
 	r := &round.Runner{Config: cfg, Chain: ch, Sim: s, Slots: slotsAPI}
+	if ch.Titan != nil {
+		feed := pamm.NewTitan(*ch.Titan, ch.BlockTime.Duration)
+		go feed.Run(ctx)
+		r.Pamm = feed
+	}
 	for name, t := range ch.Tokens {
 		if t.Native() {
 			continue

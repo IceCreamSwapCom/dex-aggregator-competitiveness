@@ -29,12 +29,13 @@ go run ./cmd/collector
 | `REGION` | label on every round this collector writes |
 | `DATABASE_URL` | Postgres; the collector exits when it cannot write a round |
 | `SLOTS_API_URL` | token slots API, called as `{SLOTS_API_URL}/{chainId}?token=&holderAddress=&spenderAddress=` |
-| `RPC_<chainId>` | one per chain in the config; a full node is enough, it needs `eth_call` and `eth_estimateGas` with state overrides |
+| `RPC_<chainId>` | one per chain in the config; a full node is enough, it needs `eth_call` with state and block overrides and `eth_estimateGas` with state overrides |
 | `ZEROX_API_KEY`, `LIFI_API_KEY`, `ENSO_API_KEY` | API keys of 0x, LI.FI and Enso; required while the config lists them. In docker compose, put them in a `.env` file next to `docker-compose.yml` (git ignores it) |
 
 `config/benchmark.json` is the benchmark itself: the aggregators (asked on every chain), the chains, tokens,
 pairs and sizes with their weights, timeouts, slippage and the gas limit rule. It is public on purpose. Change it
-through a pull request.
+through a pull request. A chain with `titan` adds the pAMM state Titan's builder built each block with
+(METHODOLOGY.md, 2.2); the collector keeps a websocket to that data host open and needs outbound access to it.
 
 ### Derive the weights: distribution
 
@@ -108,8 +109,8 @@ go run ./cmd/resim -api http://localhost:8080 <round id>...
 ```
 
 The node has to have the state of the round's blocks. A full node keeps only the last ~128 blocks, so older
-rounds need an archive node. T0 finds the gas limit again from a probe. T30 runs with the stored limit, the
-same way the collector ran it. Exit status: 0 if everything matches, 1 if something differs, 2 on errors.
+rounds need an archive node. T0 finds the gas limit again from the node's estimate. T30 runs with the stored
+limit, the same way the collector ran it. Exit status: 0 if everything matches, 1 if something differs, 2 on errors.
 
 ## How a round works
 
@@ -119,20 +120,22 @@ same way the collector ran it. Exit status: 0 if everything matches, 1 if someth
    `eth_feeHistory` call.
 3. Ask every aggregator at once, with the same request and a 5 s timeout. Every aggregator is asked on every
    chain; one that does not serve the chain fails, and that counts against it.
-4. Simulate every usable answer at T0, at the end of the pinned block (a plain `eth_call` at that block):
-   1. a probe at the chain's per-transaction gas cap gives the gas the swap uses;
-   2. the measured run uses a wallet-like gas limit of 1.5× that;
-   3. if that fails, the limit becomes the node's `eth_estimateGas` for the transaction and the swap runs again.
-5. 30 s after T0, pin T30 and simulate the same transactions with the same gas limits, at the end of that block.
+4. Wait for the block after T0, the block a transaction sent at T0 lands in. Then, per usable answer:
+   1. set the gas limit as a wallet does: the node's `eth_estimateGas` at T0's block, without block overrides,
+      × 1.5; an answer whose estimate fails is a revert;
+   2. simulate it once with that limit as the next block's first transaction: on the state after T0's block, with
+      the next block's number and timestamp, and on a chain with a Titan feed the pAMM state Titan built it with.
+5. 30 s after T0, pin T30 and simulate the same transactions with the same gas limits the same way, in the block
+   after T30's.
 6. Write the round in one transaction.
 
 If an RPC or slots API call fails, the whole round is dropped: our failures never count against an aggregator.
 
-A round makes 3 + 3N RPC calls for N usable quotes (18 for 5 aggregators):
-- two pins, each a fee history;
+A round makes 5 + 3N RPC calls for N usable quotes (20 for 5 aggregators):
+- two pins, each a fee history and the next block's header (asked once per block time until the node has it);
 - one balance read of the output token (none for native output);
-- per quote: a probe, the measured run and the T30 run, and 2 more (the estimate and its run) for a quote that
-  fails with 1.5× its gas.
+- per quote: the estimate, the T0 run and the T30 run (no runs after a failed estimate, no T30 run after a
+  T0 revert).
 
 The simulation (`internal/sim`) places `contracts/SimulationProxy.sol` at the taker's address with a state
 override. That way the swap runs with `msg.sender == tx.origin == taker`, and the output is measured as the
@@ -178,6 +181,7 @@ internal/aggregator/    the adapter interface and one package per aggregator
 internal/api/           the public JSON: rounds and the leaderboard
 internal/config/        loads and checks config/benchmark.json
 internal/round/         one round, start to finish; Swaps is shared with resim
+internal/pamm/          the Titan feed: the pAMM state a block was built with
 internal/sim/           eth_call simulation, gas price and gas limit rules
 internal/rpc/           minimal JSON-RPC client
 internal/slots/         token slots API client
