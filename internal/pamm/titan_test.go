@@ -220,7 +220,7 @@ func TestRun(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_ = conn.WriteMessage(websocket.TextMessage, frame(101, 7, 2, map[string]sim.State{
 				g2: {store: {StateDiff: map[string]string{"0x02": "0x02"}}},
 			}))

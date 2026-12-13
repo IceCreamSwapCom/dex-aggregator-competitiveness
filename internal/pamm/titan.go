@@ -212,7 +212,7 @@ func (t *Titan) follow(ctx context.Context, stream string, conn int) (int, error
 	if err != nil {
 		return 0, err
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	c.SetReadLimit(maxFrame)
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
@@ -260,7 +260,7 @@ func (t *Titan) snapshot(ctx context.Context, conn int) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
