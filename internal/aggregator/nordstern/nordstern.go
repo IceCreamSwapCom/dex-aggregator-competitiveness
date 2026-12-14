@@ -41,6 +41,9 @@ func (a *Adapter) Quote(ctx context.Context, req aggregator.Request) (*aggregato
 		"from":     {req.Taker},
 		"slippage": {strconv.FormatFloat(aggregator.SlippagePercent(req.SlippageBps), 'f', -1, 64)}, // percent
 		"gasPrice": {req.GasPrice},                                                                  // wei
+		// Route on the state of the next block (the API's default is the latest block's): the
+		// swaps are simulated in the next block with Titan's pAMM state.
+		"routingState": {"pending"},
 	}
 	body, err := a.up.Get(ctx, "/aggregator/"+strconv.FormatUint(req.ChainID, 10)+"?"+q.Encode())
 	if err != nil {

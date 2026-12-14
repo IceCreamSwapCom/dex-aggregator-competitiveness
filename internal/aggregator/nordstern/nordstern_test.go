@@ -21,7 +21,7 @@ func TestQuote(t *testing.T) {
 		}
 		aggtest.WantQuery(t, r, map[string]string{
 			"src": aggtest.WETH, "dst": aggtest.USDC, "amount": "10000000000000000", "from": aggtest.Taker,
-			"slippage": "0.5", "gasPrice": "20000000",
+			"slippage": "0.5", "gasPrice": "20000000", "routingState": "pending",
 		})
 		_, _ = w.Write([]byte(quoteFixture))
 	}))
