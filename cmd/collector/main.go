@@ -6,7 +6,7 @@
 //	DATABASE_URL   Postgres connection string
 //	SLOTS_API_URL  base of the token slots API; {SLOTS_API_URL}/{chainId}?token=…
 //	RPC_<chainId>  RPC of every configured chain, e.g. RPC_8453
-//	ZEROX_API_KEY, LIFI_API_KEY, ENSO_API_KEY
+//	ZEROX_API_KEY, LIFI_API_KEY, ENSO_API_KEY, AKKA_API_KEY
 //	               API keys of the aggregators that need one, when the config lists them
 //
 // It exits when the database cannot be written: a round is never kept anywhere else.

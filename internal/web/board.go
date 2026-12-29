@@ -71,7 +71,7 @@ func thousands(v int64) string {
 // names are the aggregators' names as they write them; colors their brand's,
 // roughly. An aggregator without one gets its id and a color of its own.
 var names = map[string]string{"nordstern": "Nordstern", "kyberswap": "KyberSwap", "velora": "Velora", "sushi": "Sushi",
-	"fly": "Fly", "zerox": "0x", "lifi": "LI.FI", "enso": "Enso"}
+	"fly": "Fly", "zerox": "0x", "lifi": "LI.FI", "enso": "Enso", "akka": "Akka"}
 
 var colors = map[string]string{"nordstern": "#f2b84b", "kyberswap": "#31cb9e", "velora": "#4f7bff", "sushi": "#f45aa6",
 	"fly": "#9f7aea", "zerox": "#cfd3dc", "lifi": "#d946ef", "enso": "#38bdf8"}

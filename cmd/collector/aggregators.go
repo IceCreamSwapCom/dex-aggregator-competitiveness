@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/aggregator"
+	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/aggregator/akka"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/aggregator/enso"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/aggregator/fly"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/aggregator/kyberswap"
@@ -16,7 +17,7 @@ import (
 )
 
 // keyEnv names the environment variable with the API key of each aggregator
-// that needs one: there is no keyless tier (0x, Enso), or the keyless one
+// that needs one: there is no keyless tier (0x, Enso, Akka), or the keyless one
 // allows far fewer quotes than the benchmark asks for and charges a fee
 // (LI.FI). A configured aggregator without its key stops the start: every
 // answer would be a refusal, counted against the aggregator.
@@ -24,10 +25,11 @@ var keyEnv = map[string]string{
 	"zerox": "ZEROX_API_KEY",
 	"lifi":  "LIFI_API_KEY",
 	"enso":  "ENSO_API_KEY",
+	"akka":  "AKKA_API_KEY",
 }
 
 // nordsternReferer identifies the benchmark to Nordstern, as the integrator id
-// does to KyberSwap and the keys to 0x, LI.FI and Enso: each aggregator is
+// does to KyberSwap and the keys to 0x, LI.FI, Enso and Akka: each aggregator is
 // asked the way that gets its best offer (METHODOLOGY.md, 1).
 const nordsternReferer = "https://aggregator-benchmark.nordstern.finance"
 
@@ -46,6 +48,7 @@ func aggregators(hc *http.Client, integratorID string, key func(string) string) 
 		zerox.New(api("https://api.0x.org", http.Header{"0x-Api-Key": {key(keyEnv["zerox"])}, "0x-Version": {"v2"}})),
 		lifi.New(api("https://li.quest", http.Header{"X-Lifi-Api-Key": {key(keyEnv["lifi"])}})),
 		enso.New(api("https://api.enso.build", http.Header{"Authorization": {"Bearer " + key(keyEnv["enso"])}})),
+		akka.New(api("https://api.akka.finance/partner/v1", http.Header{"Apikey": {key(keyEnv["akka"])}})),
 	} {
 		all[a.ID()] = a
 	}

@@ -30,7 +30,7 @@ go run ./cmd/collector
 | `DATABASE_URL` | Postgres; the collector exits when it cannot write a round |
 | `SLOTS_API_URL` | token slots API, called as `{SLOTS_API_URL}/{chainId}?token=&holderAddress=&spenderAddress=` |
 | `RPC_<chainId>` | one per chain in the config; a full node is enough, it needs `eth_call` with state and block overrides and `eth_estimateGas` with state overrides |
-| `ZEROX_API_KEY`, `LIFI_API_KEY`, `ENSO_API_KEY` | API keys of 0x, LI.FI and Enso; required while the config lists them. In docker compose, put them in a `.env` file next to `docker-compose.yml` (git ignores it) |
+| `ZEROX_API_KEY`, `LIFI_API_KEY`, `ENSO_API_KEY`, `AKKA_API_KEY` | API keys of 0x, LI.FI, Enso and Akka; required while the config lists them. In docker compose, put them in a `.env` file next to `docker-compose.yml` (git ignores it) |
 
 `config/benchmark.json` is the benchmark itself: the aggregators (asked on every chain), the chains, tokens,
 pairs and sizes with their weights, timeouts, slippage and the gas limit rule. It is public on purpose. Change it

@@ -38,6 +38,7 @@ services:
       ZEROX_API_KEY: ${ZEROX_API_KEY:-}
       LIFI_API_KEY: ${LIFI_API_KEY:-}
       ENSO_API_KEY: ${ENSO_API_KEY:-}
+      AKKA_API_KEY: ${AKKA_API_KEY:-}
 
   # web only reads: the collector creates the tables and settles the metrics.
   web:
