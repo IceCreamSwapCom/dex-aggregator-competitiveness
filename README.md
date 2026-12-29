@@ -34,8 +34,9 @@ go run ./cmd/collector
 
 `config/benchmark.json` is the benchmark itself: the aggregators (asked on every chain), the chains, tokens,
 pairs and sizes with their weights, timeouts, slippage and the gas limit rule. It is public on purpose. Change it
-through a pull request. A chain with `titan` adds the pAMM state Titan's builder built each block with
-(METHODOLOGY.md, 2.2); the collector keeps a websocket to that data host open and needs outbound access to it.
+through a pull request. A chain with `titan` adds the pAMM state Titan's builder built each block with to the
+blocks that carry the pAMM makers' quotes (METHODOLOGY.md, 2.2); the collector keeps a websocket to that data
+host open and needs outbound access to it.
 
 ### Derive the weights: distribution
 
@@ -124,7 +125,8 @@ limit, the same way the collector ran it. Exit status: 0 if everything matches, 
    1. set the gas limit as a wallet does: the node's `eth_estimateGas` at T0's block, without block overrides,
       × 1.5; an answer whose estimate fails is a revert;
    2. simulate it once with that limit as the next block's first transaction: on the state after T0's block, with
-      the next block's number and timestamp, and on a chain with a Titan feed the pAMM state Titan built it with.
+      the next block's number and timestamp, and on a chain with a Titan feed the pAMM state Titan built it with
+      if the block carries the pAMM makers' quotes.
 5. 30 s after T0, pin T30 and simulate the same transactions with the same gas limits the same way, in the block
    after T30's.
 6. Write the round in one transaction.

@@ -1,6 +1,6 @@
 # Methodology
 
-Version 0.6. Every stored round carries the methodology version it was measured under. A change to any rule
+Version 0.7. Every stored round carries the methodology version it was measured under. A change to any rule
 below gets a new version and a changelog entry, so data measured under different rules is never mixed silently.
 The parameters of the rules (chains, pairs, sizes and their weights, timeouts, slippage, the gas limit
 multiplier) are in `config/benchmark.json`.
@@ -152,8 +152,16 @@ therefore sees `msg.sender == tx.origin == taker`, as with a real wallet.
   block, and the simulation waits for it. When the stream does not show it (Titan sent no state for the slot,
   the stream reconnected before the slot ended, or Titan names another block for the slot), the round is dropped
   (section 1, "Our failures are never an aggregator's").
-- The round stores the next block, its timestamp and its pAMM state (`t0Next`, `t30Next` in the round API), so
-  `resim` runs the same simulations.
+- **Blocks with and without pAMM quotes:** not every builder puts the makers' writes into its blocks, and in a
+  block without them a venue finds the pinned block's quote, as a real transaction in that block does. The next
+  block gets Titan's state only when it carries the makers' quotes. A maker writes its quote with a transaction
+  of its own, and Titan's state sets the nonce of every account that sent such a write. When one of the next
+  block's transactions comes from such an account, the block carries a maker's write, and its builder takes the
+  makers' writes: the block gets the state of every maker, also of those that did not write in it. When none
+  does, the block gets no pAMM state. Rounds thereby meet blocks with and without pAMM quotes in the proportion
+  the chain produces them (section 2.5 has the one exception).
+- The round stores the next block, its timestamp and its pAMM state, none where the block carried no makers'
+  quotes (`t0Next`, `t30Next` in the round API), so `resim` runs the same simulations.
 
 ### 2.3 Gas price and gas limit
 
@@ -194,8 +202,10 @@ node: a USDC transfer through the proxy measures 62,240 gas, against the node's 
 - Every transaction is simulated as the first of its block. In the real block other transactions may run ahead of
   it; that, and what else depends on the block's builder, cannot be simulated. T30 is the backstop.
 - The pAMM state is the one the makers gave Titan for the slot, which is what a block Titan builds contains. Titan
-  does not build every block, and another builder's block can carry other writes of the makers. Pools and venues
-  that Titan does not stream are simulated as the pinned block left them.
+  does not build every block, and another builder's block that carries the makers' writes can carry other ones.
+  Pools and venues that Titan does not stream are simulated as the pinned block left them.
+- A maker's write lands in front of a trade that uses it. A block of a builder that takes the makers' writes, in
+  which nobody traded on a pAMM venue, carries none and counts as a block without pAMM quotes.
 - Rollup L1 data fees are not counted. Since blobs (EIP-4844) they are far below 1 bp: measured on Base, a 2 KB
   swap's L1 fee was about 4% of its L2 gas cost. The calldata's L2 gas is counted.
 - The taker is a contract during the simulation. Wallets with code (EIP-7702) are common, so a router cannot
@@ -274,6 +284,12 @@ aggregator and the token slots API. Nordstern's adapter follows the same rules a
 storage slots are the same for every aggregator, so the slots API cannot favor one.
 
 ## Changelog
+
+### 0.7 (2026-12-29)
+
+- On Ethereum the next block gets Titan's pAMM state only when it carries the makers' quotes: when one of its
+  transactions is a maker's write (section 2.2). 0.6 gave every next block Titan's state, also the blocks of
+  builders that do not take the makers' writes, where a real transaction finds the pinned block's quotes.
 
 ### 0.6 (2026-12-13)
 

@@ -260,3 +260,30 @@ func TestRun(t *testing.T) {
 		t.Errorf("State = %+v, %v", state, err)
 	}
 }
+
+// A block carries the makers' quotes when one of its transactions is sent by an
+// account whose nonce Titan's state sets: a maker's write. An account the state
+// only gives storage is a quote store, not a sender.
+func TestCarried(t *testing.T) {
+	const signer = "0xbbbb000000000000000000000000000000000001"
+	state := sim.State{
+		store:  {StateDiff: map[string]string{"0x01": "0x02"}},
+		signer: {Balance: "0x10", Nonce: "0x5"},
+	}
+	for _, c := range []struct {
+		senders []string
+		want    bool
+	}{
+		{[]string{g1, signer, g2}, true},
+		{[]string{g1, g2}, false},
+		{[]string{store}, false},
+		{nil, false},
+	} {
+		if got := Carried(state, c.senders); got != c.want {
+			t.Errorf("senders %v: carried %t, want %t", c.senders, got, c.want)
+		}
+	}
+	if Carried(nil, []string{signer}) {
+		t.Error("a block carried the quotes of a state without makers")
+	}
+}

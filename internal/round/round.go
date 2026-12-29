@@ -3,7 +3,7 @@
 // (T0), and the same transactions again at the head block staleDelay later
 // (T30). Both run in the block after the pinned one, the block a transaction
 // sent then lands in, with the pAMM state Titan built it with on a chain with a
-// Titan feed.
+// Titan feed when that block carries the pAMM makers' quotes.
 package round
 
 import (
@@ -21,6 +21,7 @@ import (
 
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/aggregator"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/config"
+	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/pamm"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/sim"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/slots"
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/store"
@@ -37,7 +38,8 @@ type Runner struct {
 	Region      string
 	Version     string // of the collector
 	// Pamm is set on a chain with a Titan feed (config.Chain.Titan): the pAMM state a block
-	// was built with (pamm.Titan.State).
+	// was built with (pamm.Titan.State), which the block gets if it carries the makers'
+	// quotes (pamm.Carried).
 	Pamm interface {
 		State(ctx context.Context, number, timestamp uint64) (sim.State, error)
 	}
@@ -141,18 +143,27 @@ func (r *Runner) Run(ctx context.Context) (*store.Round, error) {
 }
 
 // next is the block after b, as b's swaps run in it: its timestamp and, on a
-// chain with a Titan feed, the pAMM state it was built with. It waits for the
-// block.
+// chain with a Titan feed, the pAMM state it was built with if it carries the
+// makers' quotes (pamm.Carried). It waits for the block.
 func (r *Runner) next(ctx context.Context, b sim.Block) (*sim.Next, error) {
 	t, err := r.Sim.NextTime(ctx, b.Number)
 	if err != nil {
 		return nil, err
 	}
 	next := &sim.Next{Time: t}
-	if r.Pamm != nil {
-		if next.State, err = r.Pamm.State(ctx, b.Number+1, t); err != nil {
-			return nil, err
-		}
+	if r.Pamm == nil {
+		return next, nil
+	}
+	state, err := r.Pamm.State(ctx, b.Number+1, t)
+	if err != nil {
+		return nil, err
+	}
+	senders, err := r.Sim.Senders(ctx, b.Number+1)
+	if err != nil {
+		return nil, err
+	}
+	if pamm.Carried(state, senders) {
+		next.State = state
 	}
 	return next, nil
 }

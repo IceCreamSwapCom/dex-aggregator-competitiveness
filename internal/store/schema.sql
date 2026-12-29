@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS rounds (
 );
 
 -- Since methodology 0.6: the block after t0_block (t30_block) the swaps were simulated in, its
--- timestamp and, on a chain with a Titan feed, the pAMM state Titan built it with (sim.Next).
+-- timestamp and, on a chain with a Titan feed, the pAMM state Titan built it with (sim.Next); since
+-- methodology 0.7 only in a block that carried the pAMM makers' quotes.
 -- NULL in older rounds. Checked first, so that a start does not wait for the table lock behind a
 -- long read.
 DO $$ BEGIN

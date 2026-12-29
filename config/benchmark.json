@@ -1,5 +1,5 @@
 {
-  "methodologyVersion": "0.6",
+  "methodologyVersion": "0.7",
   "roundsPerMinute": 4,
   "quoteTimeout": "5s",
   "staleDelay": "30s",

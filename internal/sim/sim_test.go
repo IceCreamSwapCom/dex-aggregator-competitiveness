@@ -278,6 +278,31 @@ func header(p []json.RawMessage) (any, *rpc.Error) {
 	return map[string]string{"number": "0x2a", "timestamp": "0x6900"}, nil
 }
 
+// Senders reads the block with its transactions and spells the senders in lower
+// case; a block the node does not have is an error.
+func TestSenders(t *testing.T) {
+	node := fakeNode(t, map[string]func([]json.RawMessage) (any, *rpc.Error){
+		"eth_getBlockByNumber": func(p []json.RawMessage) (any, *rpc.Error) {
+			if string(p[0]) != `"0x2a"` || string(p[1]) != "true" {
+				return nil, nil
+			}
+			return map[string]any{"number": "0x2a", "transactions": []map[string]string{
+				{"from": "0xAAAA000000000000000000000000000000000001", "hash": "0x01"},
+				{"from": "0xaaaa000000000000000000000000000000000002", "hash": "0x02"},
+			}}, nil
+		},
+	})
+	s := New(node, base, 1.5)
+	got, err := s.Senders(context.Background(), 0x2a)
+	want := []string{"0xaaaa000000000000000000000000000000000001", "0xaaaa000000000000000000000000000000000002"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("Senders = %v, %v; want %v", got, err, want)
+	}
+	if _, err := s.Senders(context.Background(), 0x2b); err == nil {
+		t.Error("no error for a block the node does not have")
+	}
+}
+
 // NextTime waits for the next block.
 func TestNextTime(t *testing.T) {
 	asked := 0

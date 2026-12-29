@@ -71,11 +71,12 @@ type Block struct {
 
 // Next is the block after a pinned one, as a swap is simulated in it: the
 // timestamp the block really has, and on a chain with a Titan feed
-// (config.Chain.Titan) the state of the pAMM venues it was built with, which
-// is what their makers wrote in front of its trades (package pamm).
+// (config.Chain.Titan), when the block carries the pAMM makers' quotes, the
+// state of the pAMM venues it was built with, which is what their makers wrote
+// in front of its trades (package pamm).
 type Next struct {
 	Time  uint64 `json:"time"`            // block.timestamp
-	State State  `json:"state,omitempty"` // the pAMM venues' state
+	State State  `json:"state,omitempty"` // the pAMM venues' state; none in a block without the makers' quotes
 }
 
 // State is a state override set as eth_call takes it, by lower-case address.
@@ -193,6 +194,27 @@ func (s *Simulator) Timestamp(ctx context.Context, n uint64) (t uint64, ok bool,
 		return 0, false, fmt.Errorf("block %d has timestamp %q", n, header.Timestamp)
 	}
 	return v.Uint64(), true, nil
+}
+
+// Senders are the senders of block n's transactions, in lower case, in the
+// block's order. The node has to have the block.
+func (s *Simulator) Senders(ctx context.Context, n uint64) ([]string, error) {
+	var block *struct {
+		Transactions []struct {
+			From string `json:"from"`
+		} `json:"transactions"`
+	}
+	if err := s.rpc.Call(ctx, &block, "eth_getBlockByNumber", hexBig(new(big.Int).SetUint64(n)), true); err != nil {
+		return nil, fmt.Errorf("block %d: %w", n, err)
+	}
+	if block == nil {
+		return nil, fmt.Errorf("the node does not have block %d", n)
+	}
+	senders := make([]string, len(block.Transactions))
+	for i, tx := range block.Transactions {
+		senders[i] = strings.ToLower(tx.From)
+	}
+	return senders, nil
 }
 
 // NextTime is the timestamp of block n+1, the block a transaction sent while

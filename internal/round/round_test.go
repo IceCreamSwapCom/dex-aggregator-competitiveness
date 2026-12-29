@@ -59,6 +59,8 @@ type node struct {
 
 	estimates      []string // block/parameter count of every eth_estimateGas
 	estimateRevert bool     // every swap reverts in eth_estimateGas
+
+	senders map[string][]string // the senders of a block's transactions, by its hex number
 }
 
 func (n *node) serve(t *testing.T) *rpc.Client {
@@ -95,7 +97,13 @@ func (n *node) serve(t *testing.T) *rpc.Client {
 		case "eth_getBlockByNumber": // block 0x11 at 0x11000 s, 0x21 at 0x21000 s
 			var block string
 			_ = json.Unmarshal(req.Params[0], &block)
-			resp["result"] = map[string]string{"timestamp": strings.TrimSuffix(block, "0") + "000"}
+			txs := []map[string]string{}
+			if string(req.Params[1]) == "true" {
+				for _, from := range n.senders[block] {
+					txs = append(txs, map[string]string{"from": from})
+				}
+			}
+			resp["result"] = map[string]any{"timestamp": strings.TrimSuffix(block, "0") + "000", "transactions": txs}
 		case "eth_call":
 			var call map[string]string
 			var block string
@@ -254,8 +262,13 @@ func TestRound(t *testing.T) {
 	}
 }
 
-// quoteStore is a pAMM quote store the fake Titan feed has a slot of.
-const quoteStore = "0xda7afeed021eafc1c1af9c362de477dad0396b81"
+const (
+	// quoteStore is a pAMM quote store the fake Titan feed has a slot of.
+	quoteStore = "0xda7afeed021eafc1c1af9c362de477dad0396b81"
+	// maker is the account that sends the write of quoteStore's slot; the fake
+	// Titan feed sets its nonce.
+	maker = "0xbbbb000000000000000000000000000000000001"
+)
 
 // titan is a fake Titan feed.
 type titan struct {
@@ -268,14 +281,16 @@ func (f *titan) State(_ context.Context, number, timestamp uint64) (sim.State, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, fmt.Sprintf("%#x@%#x", number, timestamp))
-	return sim.State{quoteStore: {StateDiff: map[string]string{"0x01": "0x02"}}}, f.err
+	return sim.State{quoteStore: {StateDiff: map[string]string{"0x01": "0x02"}}, maker: {Balance: "0x10", Nonce: "0x5"}}, f.err
 }
 
 // On a chain with a Titan feed T0 and T30 run in the block after their pinned
-// block with the pAMM state the block was built with, and the round stores it.
+// block, with the pAMM state the block was built with if it carries a maker's
+// write, and the round stores it. Here T0's next block carries one and T30's
+// does not.
 func TestRoundPamm(t *testing.T) {
 	ok := fakeAgg{id: "good", quote: func(_ context.Context, req aggregator.Request) (*aggregator.Quote, error) { return swapQuote(req), nil }}
-	n, feed := &node{}, &titan{}
+	n, feed := &node{senders: map[string][]string{"0x11": {"0x01", maker, "0x02"}, "0x21": {"0x01", quoteStore}}}, &titan{}
 	r := runner(t, n, ok)
 	r.Pamm = feed
 	rd, err := r.Run(context.Background())
@@ -285,17 +300,21 @@ func TestRoundPamm(t *testing.T) {
 	if !slices.Equal(feed.asked, []string{"0x11@0x11000", "0x21@0x21000"}) {
 		t.Errorf("feed asked for %v", feed.asked)
 	}
-	if rd.T0Next == nil || len(rd.T0Next.State) != 1 || rd.T30Next == nil || len(rd.T30Next.State) != 1 {
+	if rd.T0Next == nil || len(rd.T0Next.State) != 2 || rd.T30Next == nil || rd.T30Next.State != nil {
 		t.Errorf("next blocks %+v / %+v", rd.T0Next, rd.T30Next)
 	}
-	want := []string{"0x11@0x11000", "0x21@0x21000"}
+	want := []map[string]any{{"next": "0x11@0x11000", "pamm": true}, {"next": "0x21@0x21000", "pamm": false}}
 	for i, c := range n.calls {
-		if c["next"] != want[i] || c["pamm"] != true {
-			t.Errorf("simulation %d = %v, want %s with the pAMM state", i, c, want[i])
+		if c["next"] != want[i]["next"] || c["pamm"] != want[i]["pamm"] {
+			t.Errorf("simulation %d = %v, want %v", i, c, want[i])
 		}
 	}
 	if len(n.calls) != 2 {
 		t.Errorf("simulations = %v", n.calls)
+	}
+	// Per next block its header and its transactions.
+	if got := n.methods["eth_getBlockByNumber"]; got != 4 {
+		t.Errorf("eth_getBlockByNumber called %d times, want 4", got)
 	}
 
 	// Without Titan's state for the block the round is dropped.

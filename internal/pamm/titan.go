@@ -13,6 +13,10 @@
 // A slot can switch to the next block number: when the previous slot's block
 // arrives late, Titan builds on it. The higher block replaces the slot's state;
 // state for the lower one is no longer what the slot builds.
+//
+// Not every builder puts the makers' writes into its blocks. A block gets the
+// state only when it carries them (Carried); in a block without them a venue
+// finds the previous block's quote, as a real transaction in it does.
 package pamm
 
 import (
@@ -131,6 +135,18 @@ func (t *Titan) State(ctx context.Context, number, timestamp uint64) (sim.State,
 		case <-changed:
 		}
 	}
+}
+
+// Carried reports whether a block carries the makers' quotes, by its
+// transactions' senders (sim.Simulator.Senders) and the state Titan built it
+// with. A maker writes its quote with a transaction, and the state sets the
+// nonce of every account that sent one: in Titan's block every maker writes.
+// A block with one maker's write comes from a builder that takes the makers'
+// writes, so it gets every maker's state; one without any gets none. A maker's
+// write lands in front of a trade that uses it, so the block of such a builder
+// that has no trade on a pAMM venue carries none.
+func Carried(state sim.State, senders []string) bool {
+	return slices.ContainsFunc(senders, func(sender string) bool { return state[sender].Nonce != "" })
 }
 
 // merged is the slot's groups as one override set. Groups write different

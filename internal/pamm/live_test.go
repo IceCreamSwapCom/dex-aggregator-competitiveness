@@ -14,9 +14,9 @@ import (
 	"github.com/IceCreamSwapCom/dex-aggregator-competitiveness/internal/upstream"
 )
 
-// TestLiveTitan follows Titan's stream for a few blocks of an Ethereum node and
+// TestLiveTitan follows Titan's stream for a few blocks of an Ethereum node,
 // checks that every pinned block's next block has the state Titan built it
-// with:
+// with, and logs whether the block carries the makers' quotes:
 //
 //	RPC_1=https://ethereum-rpc.publicnode.com go test -tags live -run TestLiveTitan -v ./internal/pamm
 func TestLiveTitan(t *testing.T) {
@@ -24,7 +24,7 @@ func TestLiveTitan(t *testing.T) {
 	if url == "" {
 		t.Skip("RPC_1 is required")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cfg := config.Titan{URL: "https://eu.data.titanbuilder.xyz", BeaconGenesis: 1606824023}
 	feed := NewTitan(cfg, 12*time.Second)
@@ -35,7 +35,7 @@ func TestLiveTitan(t *testing.T) {
 	if err := s.CheckNode(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for range 4 {
+	for range 8 {
 		b, err := s.Pin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -50,11 +50,16 @@ func TestLiveTitan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		senders, err := s.Senders(ctx, b.Number+1)
+		if err != nil {
+			t.Fatal(err)
+		}
 		feed.mu.Lock()
 		groups := len(feed.slots[(ts-cfg.BeaconGenesis)/12].groups)
 		feed.mu.Unlock()
-		t.Logf("block %d: block %d at %d after %v, its state %v later: %d groups, %d accounts",
-			b.Number, b.Number+1, ts, block.Sub(pinned).Round(time.Millisecond), time.Since(block).Round(time.Millisecond), groups, len(state))
+		t.Logf("block %d: block %d at %d after %v, its state %v later: %d groups, %d accounts; %d transactions, carries the makers' quotes: %t",
+			b.Number, b.Number+1, ts, block.Sub(pinned).Round(time.Millisecond), time.Since(block).Round(time.Millisecond), groups, len(state),
+			len(senders), Carried(state, senders))
 		if len(state) == 0 {
 			t.Errorf("block %d: no pAMM state", b.Number+1)
 		}
